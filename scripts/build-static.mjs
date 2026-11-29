@@ -87,6 +87,16 @@ async function collect() {
     console.log(`  limit=${limit} ok`);
   }
 
+  // 预测不再由用户在页面上手点生成：开奖结算后由后端自动出下一期，
+  // 这里把自动生成结果和中奖分析一起快照进离线数据，Pages 上直接展示。
+  console.log('· 拉取自动预测与中奖分析');
+  let prediction = null;
+  try {
+    prediction = await getJson('/api/predictions');
+  } catch (error) {
+    console.warn('  自动预测快照失败:', error.message);
+  }
+
   return {
     generatedAt: new Date().toISOString(),
     latestIssue: String(overview.game.issue),
@@ -94,6 +104,7 @@ async function collect() {
     overview,
     draws,
     analysis,
+    prediction,
   };
 }
 

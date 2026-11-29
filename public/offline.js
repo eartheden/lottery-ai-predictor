@@ -5,7 +5,7 @@
  * 到了纯静态环境没有后端，这个文件会把 window.fetch 接住：
  *   - 先试真实后端：本地开发时一切照旧，这个文件等于不存在
  *   - 后端不通：切到静态模式，用 docs/data/offline.json 里的快照顶上前端要的数据
- *   - 预测存档 / 生日设置这类要写库的，退化成浏览器的 localStorage（每台设备各自一份）
+ *   - 预测存档这类要写库的，退化成浏览器的 localStorage（每台设备各自一份）
  *
  * 快照由 scripts/build-static.mjs 生成，构建时会把真实后端的 /api 响应原样存下来，
  * 所以分析口径跟后端完全一致，不需要在前端重写一遍。
@@ -13,10 +13,9 @@
 (function () {
   var BUNDLE_URL = new URL('data/offline.json', document.baseURI).href;
   var LS_PRED = 'lottery.static.predictions.v1';
-  var LS_SETTING = 'lottery.static.settings.v1';
   var MAX_BATCHES = 60;
   var MAX_PICKS = 20;
-  var METHOD_KEYS = ['birthday', 'random', 'ai', 'cosmos', 'chaos', 'markov'];
+  var METHOD_KEYS = ['random', 'ai', 'cosmos', 'chaos', 'markov'];
 
   var DLT_TIERS = {
     '5+2': '一等奖',
@@ -221,10 +220,18 @@
   function predictionState(bundle) {
     var store = settleAll(bundle);
     var nextIssue = computeNextIssue(bundle.latestIssue, bundle.nextDrawAt);
+    var snapshot = bundle.prediction && typeof bundle.prediction === 'object' ? bundle.prediction : null;
+    var snapshotActive = snapshot && snapshot.activeBatch ? snapshot.activeBatch : null;
+    if (snapshotActive) {
+      var exists = store.batches.some(function (batch) { return batch.id === snapshotActive.id; });
+      if (!exists) store.batches.unshift(snapshotActive);
+    }
     var active =
+      snapshotActive ||
       store.batches.filter(function (batch) {
         return batch.status === 'pending' && String(batch.targetIssue) === String(nextIssue);
-      })[0] || null;
+      })[0] ||
+      null;
     return {
       success: true,
       asOf: new Date().toISOString(),
@@ -233,6 +240,8 @@
       nextDrawAt: bundle.nextDrawAt,
       activeBatch: active,
       batches: store.batches,
+      analysis: snapshot ? snapshot.analysis || null : null,
+      autoError: snapshot ? snapshot.autoError || null : null,
       storage: 'browser',
     };
   }
@@ -272,7 +281,6 @@
             return METHOD_KEYS.indexOf(key) >= 0;
           })
         : [],
-      birthday: String((body && body.birthday) || '').slice(0, 20),
       seed: String((body && body.seed) || '').slice(0, 40),
       analysisLimit: Number(body && body.analysisLimit) || null,
       results: results,
@@ -295,17 +303,6 @@
     return batch;
   }
 
-  function handleSettings(method, body) {
-    var store = readJson(LS_SETTING, { lastBirthday: '', updatedAt: null });
-    if (method === 'GET') return reply({ success: true, lastBirthday: store.lastBirthday || '', updatedAt: store.updatedAt || null });
-    var value = String((body && body.lastBirthday) || '').trim();
-    if (value && !/^\d{4}-\d{2}-\d{2}$/.test(value)) return fail('生日格式不正确，应为 YYYY-MM-DD', 400);
-    store.lastBirthday = value;
-    store.updatedAt = new Date().toISOString();
-    writeJson(LS_SETTING, store);
-    return reply({ success: true, lastBirthday: store.lastBirthday, updatedAt: store.updatedAt });
-  }
-
   function clampInt(value, min, max, fallback) {
     var n = parseInt(value, 10);
     if (!isFinite(n)) return fallback;
@@ -326,7 +323,6 @@
       }
       return reply(predictionState(bundle));
     }
-    if (pathname === '/api/settings') return handleSettings(method, body);
     return null;
   }
 

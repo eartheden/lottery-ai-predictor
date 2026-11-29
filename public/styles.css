@@ -3928,30 +3928,7 @@ svg {
   cursor: pointer;
 }
 
-/* 生日输入框下方：上一次输入的日期（本地 + 服务端存储） */
-.birthday-memory {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-  padding: 7px 9px;
-  border: 1px dashed var(--line-strong);
-  border-radius: 8px;
-  background: rgba(167, 139, 250, 0.06);
-  font-size: 9px;
-  line-height: 1.5;
-}
 
-.birthday-memory [hidden] {
-  display: none !important;
-}
-
-.bm-label {
-  color: var(--purple);
-  font-weight: 600;
-  letter-spacing: 0.02em;
-}
 
 .bm-empty {
   color: var(--muted-2);
@@ -4297,6 +4274,86 @@ svg {
   margin: 0;
   color: var(--muted-2);
   font-size: 9px;
+}
+
+.auto-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.75;
+}
+
+.auto-method-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.auto-method-list span {
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: #dfe6f0;
+  font-size: 9px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.predict-analysis {
+  margin: 17px 0;
+  padding: 20px;
+}
+
+.predict-analysis-body .history-table td:last-child {
+  min-width: 160px;
+}
+
+.weight-cell {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.weight-bar {
+  display: inline-block;
+  width: 96px;
+  height: 6px;
+  flex: 0 0 96px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.weight-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--blue);
+}
+
+.weight-bar.method-teal i,
+.weight-bar.method-green i {
+  background: var(--green);
+}
+
+.weight-bar.method-violet i {
+  background: var(--purple);
+}
+
+.weight-bar.method-orange i {
+  background: var(--red-soft);
+}
+
+.weight-cell b {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.analysis-note {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.7;
 }
 
 .predict-explainer {

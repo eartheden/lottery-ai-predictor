@@ -171,7 +171,7 @@
               <div class="side-cta-chips">
                 <span>AI 多维集成</span><span>宇宙常量</span><span>混沌 · 马尔可夫</span>
               </div>
-              <button class="btn btn-ghost small" type="button" data-view-link="predict">去生成预测 <span>→</span></button>
+              <button class="btn btn-ghost small" type="button" data-view-link="predict">查看自动预测 <span>→</span></button>
             </div>
           </aside>
         </section>
@@ -184,7 +184,7 @@
           </div>
           <div class="predict-banner-actions">
             <button class="btn btn-ghost" type="button" data-view-link="trend">浏览完整走势</button>
-            <button class="btn btn-primary" type="button" data-view-link="predict">生成下期号码</button>
+            <button class="btn btn-primary" type="button" data-view-link="predict">查看下期预测</button>
           </div>
         </section>
       </section>
@@ -302,7 +302,7 @@
           <div>
             <div class="section-kicker">NEXT DRAW LAB</div>
             <h1>下期预测</h1>
-            <p>用历史走势、生日与今日时间生成多组大乐透号码。生成后本期号码即被存档锁定，开奖后自动核对命中与奖级。</p>
+            <p>开奖入库后自动生成下一期号码：先用已结算预测做中奖分析，再按各策略表现分配权重。页面只读展示，开奖后自动核对奖级。</p>
           </div>
           <div class="live-clock" id="predictTime">—</div>
         </div>
@@ -310,64 +310,17 @@
         <div class="predict-layout">
           <aside class="panel predict-controls">
             <div class="control-block">
-              <div class="control-label"><span>生成组数</span><em>固定 5 组，每组前区 5 + 后区 2</em></div>
-              <div class="segmented" id="predictCount" role="group" aria-label="生成组数">
-                <button type="button" data-count="5" class="is-active">5 组</button>
-              </div>
+              <div class="control-label"><span>自动生成</span><em>开奖后触发</em></div>
+              <p class="auto-note">每期开奖结果入库后，系统按各策略在已结算预测中的命中与中奖表现重新计算权重，自动生成下一期 5 组号码。战绩越好的策略，分配到的组数越多。</p>
             </div>
-
             <div class="control-block">
-              <label class="control-label" for="birthdayInput"><span>你的生日</span><em>选填，用于个性化种子</em></label>
-              <input class="text-input" id="birthdayInput" type="date" />
-              <div class="birthday-memory" id="birthdayMemory" aria-live="polite">
-                <span class="bm-label">上次输入</span>
-                <span class="bm-empty" id="birthdayMemoryEmpty">还没有记录，选择生日后会自动记住</span>
-                <b class="bm-value" id="birthdayMemoryValue" hidden></b>
-                <small class="bm-time" id="birthdayMemoryTime" hidden></small>
-                <button class="bm-fill" id="birthdayMemoryFill" type="button" hidden>填入</button>
+              <div class="control-label"><span>策略池</span><em>生日预测已移除</em></div>
+              <div class="auto-method-list">
+                <span>随机灵感</span><span>AI 多维集成</span><span>宇宙常量</span><span>混沌动力学</span><span>马尔可夫链</span>
               </div>
             </div>
-
-            <div class="control-block">
-              <div class="control-label"><span>预测策略</span><em>至少选择一种</em></div>
-              <div class="method-list" id="methodList">
-                <label class="method-item">
-                  <input type="checkbox" value="birthday" checked />
-                  <span class="method-check"></span>
-                  <span class="method-copy"><b>生日 + 今日时间</b><small>生日与当前时间混合成种子</small></span>
-                </label>
-                <label class="method-item">
-                  <input type="checkbox" value="random" checked />
-                  <span class="method-check"></span>
-                  <span class="method-copy"><b>随机灵感</b><small>实时随机种子，作为对照</small></span>
-                </label>
-                <label class="method-item">
-                  <input type="checkbox" value="ai" checked />
-                  <span class="method-check"></span>
-                  <span class="method-copy"><b>AI 多维集成</b><small>5 个维度加权融合：近期热度/转移/邻号/混沌/常量</small></span>
-                </label>
-                <label class="method-item">
-                  <input type="checkbox" value="cosmos" checked />
-                  <span class="method-check"></span>
-                  <span class="method-copy"><b>宇宙通识常量</b><small>π · e · φ · √2 · α⁻¹ · c · h · Nₐ · G · k_B · qₑ 数字流映射</small></span>
-                </label>
-                <label class="method-item">
-                  <input type="checkbox" value="chaos" />
-                  <span class="method-check"></span>
-                  <span class="method-copy"><b>混沌动力学</b><small>logistic 映射轨迹，初值由上期号码与期号耦合</small></span>
-                </label>
-                <label class="method-item">
-                  <input type="checkbox" value="markov" />
-                  <span class="method-check"></span>
-                  <span class="method-copy"><b>马尔可夫链</b><small>相邻两期号码转移矩阵，从上期号码出发</small></span>
-                </label>
-              </div>
-            </div>
-
-            <button class="btn btn-primary full" id="generateBtn" type="button">生成下期号码 <span>→</span></button>
-
             <p class="predict-disclaimer">
-              彩票开奖是独立随机事件，任何走势与生日组合都不能提高中奖概率。以下号码仅作娱乐参考，请理性购彩。
+              彩票开奖是独立随机事件，任何走势与策略组合都不能提高中奖概率。以下号码仅作娱乐参考，请理性购彩。
             </p>
           </aside>
 
@@ -388,9 +341,19 @@
               <div class="predict-placeholder">
                 <span class="placeholder-orbit"><span></span><span></span><span></span></span>
                 <strong>还没有生成号码</strong>
-                <p>设置生日和策略，点击「生成下期号码」。生成后这一批号码会被保存，开奖后自动核对中奖情况。</p>
+                <p>开奖入库后自动生成下一期号码；这里展示最新一批已存档号码，开奖后会自动核对命中与奖级。</p>
               </div>
             </div>
+          </div>
+        </div>
+
+        <div class="panel predict-analysis">
+          <div class="explainer-head">
+            <div><div class="section-kicker">WIN ANALYSIS</div><h3>策略中奖分析</h3></div>
+            <span>基于已结算预测 · 时间衰减加权</span>
+          </div>
+          <div class="predict-analysis-body" id="predictionAnalysis">
+            <div class="history-empty-note">还没有可统计的已结算预测。</div>
           </div>
         </div>
 
@@ -406,12 +369,11 @@
 
         <div class="panel predict-explainer">
           <div class="explainer-head">
-            <div><div class="section-kicker">HOW IT WORKS</div><h3>六种预测思路</h3></div>
-            <span>全部在本机计算</span>
+            <div><div class="section-kicker">HOW IT WORKS</div><h3>五种预测思路</h3></div>
+            <span>按中奖分析动态分配组数</span>
           </div>
           <div class="explainer-grid">
-            <div><b>生日 + 今日时间</b><p>把生日、当前日期时间混合成种子，生成可复现的个性化号码。</p></div>
-            <div><b>随机灵感</b><p>使用浏览器随机源生成对照组合，避免完全被历史数据束缚。</p></div>
+            <div><b>随机灵感</b><p>期号种子驱动的均匀随机对照组合，避免完全被历史数据束缚，也作为其它策略的基线参照。</p></div>
             <div><b>AI 多维集成</b><p>把近 10 期趋势、马尔可夫转移、邻号引力、混沌轨迹、宇宙常量 5 个维度各自归一化，按权重合成一张「号码势能表」，再带扰动加权采样。每组号码会标注本次的主导维度和全维势能最高的号码。</p></div>
             <div><b>宇宙通识常量</b><p>取 π、e、黄金分割 φ、√2、精细结构常数 α⁻¹、光速 c、普朗克常数 h、阿伏伽德罗常数 Nₐ、引力常数 G、玻尔兹曼常数 k_B、元电荷 qₑ 共 11 个常量的有效数字流，按期号偏移逐位映射到号码，并用 ×φ、×α⁻¹ 分别眷顾斐波那契数与素数。</p></div>
             <div><b>混沌动力学</b><p>用 logistic 映射（r≈3.9，混沌区）迭代 720 步，初值由上一期开奖号码与期号耦合生成，轨迹落桶频率作为号码权重——初值差之毫厘，轨迹谬以千里。</p></div>

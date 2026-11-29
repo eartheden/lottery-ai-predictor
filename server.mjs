@@ -3,13 +3,18 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  METHOD_KEYS,
+  buildWinAnalysis,
+  generatePredictionBatch,
+  needsAutoBatch,
+} from './scripts/predict-engine.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = path.join(__dirname, 'data');
 const CACHE_FILE = path.join(DATA_DIR, 'overview-cache.json');
 const PRED_FILE = path.join(DATA_DIR, 'predictions.json');
-const SETTINGS_FILE = path.join(DATA_DIR, 'user-settings.json');
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || '127.0.0.1';
 const UPSTREAM = 'https://webapi.sporttery.cn/gateway/lottery/getHistoryPageListV1.qry';
@@ -35,8 +40,7 @@ const DLT_TIERS = {
   '0+2': '七等奖',
 };
 const TIER_ORDER = ['一等奖', '二等奖', '三等奖', '四等奖', '五等奖', '六等奖', '七等奖'];
-// 新生成只接受这六种策略；history / omission 已下线（历史批次仍按原样存档回显）
-const METHOD_KEYS = new Set(['birthday', 'random', 'ai', 'cosmos', 'chaos', 'markov']);
+// 策略白名单由预测引擎统一维护；生日预测已下线，历史批次仍按原样存档回显
 
 const GAME = {
   no: '85',
@@ -495,94 +499,6 @@ async function getAnalysis(limit, force = false) {
 }
 
 /* ============================================================
-   用户设置：记住下期预测页「你的生日」上一次输入的日期
-   单独落盘到 data/user-settings.json，避免与预测批次存档互相影响。
-   写入串行化，防止连续修改时并发写坏文件。
-   ============================================================ */
-
-let settingsStore = null;
-let settingsWriteChain = Promise.resolve();
-
-function todayBeijing() {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date());
-}
-
-// 合法返回 YYYY-MM-DD；空串返回 ''（表示清除）；非法返回 null
-function normalizeBirthday(value) {
-  const raw = String(value ?? '').trim();
-  if (!raw) return '';
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
-  const [y, m, d] = raw.split('-').map(Number);
-  const at = new Date(Date.UTC(y, m - 1, d));
-  if (at.getUTCFullYear() !== y || at.getUTCMonth() !== m - 1 || at.getUTCDate() !== d) return null;
-  if (y < 1900 || y > new Date().getUTCFullYear() + 1) return null;
-  if (raw > todayBeijing()) return null; // 生日不能在未来
-  return raw;
-}
-
-async function loadSettings() {
-  if (settingsStore) return settingsStore;
-  try {
-    const parsed = JSON.parse(await fs.readFile(SETTINGS_FILE, 'utf8'));
-    settingsStore = {
-      lastBirthday: normalizeBirthday(parsed?.lastBirthday) || '',
-      updatedAt: parsed?.updatedAt ? String(parsed.updatedAt).slice(0, 40) : null,
-    };
-  } catch {
-    settingsStore = { lastBirthday: '', updatedAt: null };
-  }
-  return settingsStore;
-}
-
-function saveSettings() {
-  if (!settingsStore) return Promise.resolve();
-  const payload = JSON.stringify(settingsStore, null, 2);
-  settingsWriteChain = settingsWriteChain
-    .then(async () => {
-      await fs.mkdir(DATA_DIR, { recursive: true }).catch(() => {});
-      await fs.writeFile(SETTINGS_FILE, payload, 'utf8');
-    })
-    .catch((error) => {
-      console.error('[settings] 写入失败:', error.message);
-    });
-  return settingsWriteChain;
-}
-
-function settingsState() {
-  return {
-    success: true,
-    lastBirthday: settingsStore?.lastBirthday || '',
-    updatedAt: settingsStore?.updatedAt || null,
-  };
-}
-
-async function updateSettings(body) {
-  if (!body || !Object.prototype.hasOwnProperty.call(body, 'lastBirthday')) {
-    const error = new Error('缺少 lastBirthday 字段');
-    error.statusCode = 400;
-    throw error;
-  }
-  const value = normalizeBirthday(body.lastBirthday);
-  if (value === null) {
-    const error = new Error('生日格式不正确，应为 YYYY-MM-DD 且不晚于今天');
-    error.statusCode = 400;
-    throw error;
-  }
-  const store = await loadSettings();
-  if (store.lastBirthday !== value || !store.updatedAt) {
-    store.lastBirthday = value;
-    store.updatedAt = new Date().toISOString();
-    await saveSettings();
-  }
-  return settingsState();
-}
-
-/* ============================================================
    下期预测批次：生成即落盘，开奖后自动结算中奖信息
    ============================================================ */
 
@@ -725,6 +641,9 @@ async function settlePendingBatches() {
   return changed;
 }
 
+// 并发的 GET /api/predictions 只允许有一个自动生成流程，避免重复建批次/重复通知
+let autoGenerating = null;
+
 async function getPredictionState() {
   await settlePendingBatches();
   const store = await loadPredictions();
@@ -737,6 +656,37 @@ async function getPredictionState() {
   }
 
   const nextIssue = latest ? computeNextIssue(latest.issue, latest.next?.drawAt) : null;
+  const analysis = buildWinAnalysis(store.batches);
+
+  // 开奖结算后下一期没有待开奖批次时，自动生成一批：
+  // 生成依据是已结算批次的中奖分析，而不是用户手动勾选策略。
+  let autoError = null;
+  if (latest && nextIssue && needsAutoBatch(store.batches, nextIssue)) {
+    if (!autoGenerating) {
+      autoGenerating = (async () => {
+        const history = await getHistory(1, 100);
+        const draws = Array.isArray(history?.draws) ? history.draws : [];
+        const generated = generatePredictionBatch({
+          draws: draws.length ? draws : [latest],
+          analysis,
+          baseIssue: latest.issue,
+          targetIssue: nextIssue,
+          targetDrawAt: latest.next?.drawAt || null,
+        });
+        const batch = await createPredictionBatch({ ...generated, auto: true });
+        notifyPredictionBatch(batch);
+      })()
+        .catch((error) => {
+          autoError = error.message;
+          console.error('[predictions] 自动生成失败:', error.message);
+        })
+        .finally(() => {
+          autoGenerating = null;
+        });
+    }
+    await autoGenerating;
+  }
+
   const active = store.batches.find(
     (batch) => batch.status === 'pending' && String(batch.targetIssue) === String(nextIssue),
   );
@@ -749,6 +699,8 @@ async function getPredictionState() {
     nextDrawAt: latest?.next?.drawAt || null,
     activeBatch: active || null,
     batches: store.batches,
+    analysis,
+    autoError,
   };
 }
 
@@ -800,10 +752,10 @@ async function createPredictionBatch(body) {
     targetDrawAt: body?.targetDrawAt ? String(body.targetDrawAt) : null,
     createdAt: new Date().toISOString(),
     status: 'pending',
+    auto: body?.auto === true,
     methods: Array.isArray(body?.methods)
       ? body.methods.filter((key) => METHOD_KEYS.has(key))
       : [],
-    birthday: String(body?.birthday ?? '').slice(0, 20),
     seed: String(body?.seed ?? '').slice(0, 40),
     analysisLimit: Number(body?.analysisLimit) || null,
     results,
@@ -971,19 +923,6 @@ async function route(req, res) {
     }
     if (req.method === 'GET' || req.method === 'HEAD') {
       return json(res, 200, await getPredictionState());
-    }
-    return json(res, 405, { success: false, error: '仅支持 GET / POST 请求' });
-  }
-
-  // 「你的生日」上一次输入的日期：GET 读取 / POST 保存
-  if (pathname === '/api/settings') {
-    if (req.method === 'GET' || req.method === 'HEAD') {
-      await loadSettings();
-      return json(res, 200, settingsState());
-    }
-    if (req.method === 'POST') {
-      const body = await readJsonBody(req);
-      return json(res, 200, await updateSettings(body));
     }
     return json(res, 405, { success: false, error: '仅支持 GET / POST 请求' });
   }

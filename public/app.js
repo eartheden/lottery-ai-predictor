@@ -21,19 +21,16 @@
   };
 
   const METHODS = {
-    birthday: { label: '生日 + 今日时间', short: '生日', color: 'purple' },
     random: { label: '随机灵感', short: '随机', color: 'blue' },
     ai: { label: 'AI 多维集成', short: 'AI', color: 'teal' },
     cosmos: { label: '宇宙通识常量', short: '宇宙', color: 'violet' },
     chaos: { label: '混沌动力学', short: '混沌', color: 'orange' },
     markov: { label: '马尔可夫链', short: '链式', color: 'green' },
     // 已下线策略：仅用于历史批次回显，新生成不再可选
+    birthday: { label: '生日 + 今日时间（已下线）', short: '生日', color: 'purple', retired: true },
     history: { label: '历史热度（已下线）', short: '热度', color: 'red', retired: true },
     omission: { label: '遗漏回补（已下线）', short: '遗漏', color: 'gold', retired: true },
   };
-
-  // 生成组数固定为 5 组，不再提供 3/8/10 选项
-  const PICK_COUNT = 5;
 
   const state = {
     overview: null,
@@ -56,12 +53,12 @@
       search: null,
     },
     prediction: {
-      count: PICK_COUNT,
       results: [],
       busy: false,
       nonce: 0,
       generatedAt: null,
       methods: [],
+      analysis: null,
       analysisLimit: 50,
       activeBatch: null,
       batches: [],
@@ -116,15 +113,7 @@
       'chartMatrix',
       'sumBadge',
       'predictTime',
-      'predictCount',
-      'birthdayInput',
-      'birthdayMemory',
-      'birthdayMemoryEmpty',
-      'birthdayMemoryValue',
-      'birthdayMemoryTime',
-      'birthdayMemoryFill',
-      'methodList',
-      'generateBtn',
+      'predictionAnalysis',
       'copyAllBtn',
       'predictSummary',
       'predictStatus',
@@ -221,21 +210,6 @@
       minute: '2-digit',
       second: '2-digit',
     });
-  }
-
-  function formatDateTime(date = new Date()) {
-    return new Intl.DateTimeFormat('zh-CN', {
-      timeZone: 'Asia/Shanghai',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    })
-      .format(date)
-      .replace(/\//g, '-');
   }
 
   function formatToday() {
@@ -788,7 +762,6 @@
       state.analysisLimit = actual;
       syncTrendChips(actual);
       state.analysisFetchedAt = new Date();
-      markovCache = null;
       renderQuickStats();
       if (state.view === 'trend') renderTrend();
       refs.trendUpdated.textContent = `近 ${actual} 期 · 更新于 ${formatClock(state.analysisFetchedAt)}`;
@@ -1086,455 +1059,6 @@
     refs.trendUpdated.textContent = `近 ${state.analysis.limit} 期 · 更新于 ${formatClock(state.analysisFetchedAt)}`;
   }
 
-  function selectedMethods() {
-    // 每组策略占一注，最多 PICK_COUNT 种；多勾的不再参与生成，
-    // 避免 methods 里列了 6 种却只生成 5 组（最后一种永远不会出号）。
-    return $$('#methodList input:checked')
-      .slice(0, PICK_COUNT)
-      .map((input) => input.value);
-  }
-
-  function cryptoRandom() {
-    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-      const buffer = new Uint32Array(1);
-      crypto.getRandomValues(buffer);
-      return buffer[0] / 2 ** 32;
-    }
-    return Math.random();
-  }
-
-  function mulberry32(seed) {
-    let value = seed >>> 0;
-    return function random() {
-      value += 0x6d2b79f5;
-      let t = value;
-      t = Math.imul(t ^ (t >>> 15), t | 1);
-      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-  }
-
-  function hashString(text) {
-    let hash = 2166136261;
-    for (let i = 0; i < text.length; i += 1) {
-      hash ^= text.charCodeAt(i);
-      hash = Math.imul(hash, 16777619);
-    }
-    return hash >>> 0;
-  }
-
-  function sampleUniform(random, min, max, count) {
-    const pool = [];
-    for (let n = min; n <= max; n += 1) pool.push(n);
-    for (let i = pool.length - 1; i > 0; i -= 1) {
-      const j = Math.floor(random() * (i + 1));
-      [pool[i], pool[j]] = [pool[j], pool[i]];
-    }
-    return pool.slice(0, count).sort((a, b) => a - b);
-  }
-
-  function weightedSample(items, count, weightFn, random) {
-    const pool = items.map((item) => ({
-      value: item.value,
-      weight: Math.max(0.0001, weightFn(item) * (0.65 + random() * 0.7)),
-    }));
-    const picked = [];
-    while (picked.length < count && pool.length) {
-      const total = pool.reduce((sum, item) => sum + item.weight, 0);
-      let threshold = random() * total;
-      let index = 0;
-      for (; index < pool.length; index += 1) {
-        threshold -= pool[index].weight;
-        if (threshold <= 0) break;
-      }
-      index = Math.min(index, pool.length - 1);
-      picked.push(pool[index].value);
-      pool.splice(index, 1);
-    }
-    return picked.sort((a, b) => a - b);
-  }
-
-  function isPlausible(front) {
-    const sum = front.reduce((total, n) => total + n, 0);
-    const odd = front.filter((n) => n % 2 === 1).length;
-    const big = front.filter((n) => n >= 18).length;
-    return sum >= 45 && sum <= 145 && odd >= 1 && odd <= 4 && big >= 1 && big <= 4;
-  }
-
-  /* ============================================================
-     多维预测引擎：AI 集成 / 宇宙通识常量 / 混沌动力学 / 马尔可夫链
-     全部在本机计算，不依赖外部服务。维度分数都归一化到 0~1，
-     供加权采样使用；isPlausible 兜底保证形态合理。
-     ============================================================ */
-
-  // 宇宙通识常量库：圆周率、自然常数、黄金分割、√2、精细结构常数、
-  // 光速、普朗克常数、阿伏伽德罗常数、万有引力常数、玻尔兹曼常数、元电荷
-  const UNIVERSAL_CONSTANTS = [
-    { name: 'π', digits: '31415926535897932384626433832795028841971693993751058209749445923078164062862089986280348253421170679821480865132823066470938446095505822317253594081284811174502841027019385211055596446229489549303819644288109756659334461284756482337867831652712019091456485669234603345' },
-    { name: 'e', digits: '27182818284590452353602874713526624977572470936999595749669676277240766303535475945713821785251664274274663919320030599218174135966290435729003342952605956307381323286279434907632338298807531952510190115738341879307021540891499348841675092447614606680822' },
-    { name: 'φ', digits: '16180339887498948482045868343656381177203091798057628621354486227052604628189024497072072041893911374847540880753868917521266338622235369317931800607667263544333890865959395829056383226613199282902678806752087668925017116962070322104321626954862629631361' },
-    { name: '√2', digits: '14142135623730950488016887242096980785696718753769480731766797387994835492414813996884313426642979858232728143692231652528892314850830767879082305568142479454107856328463227345719974496247548182435825964300946204775475891489319501379864211264877795714969' },
-    { name: 'α⁻¹', digits: '137035999084' },
-    { name: 'c', digits: '299792458' },
-    { name: 'h', digits: '662607015' },
-    { name: 'Nₐ', digits: '602214076' },
-    { name: 'G', digits: '667430' },
-    { name: 'k_B', digits: '1380649' },
-    { name: 'qₑ', digits: '1602176634' },
-  ];
-  const FIB_SET = new Set([1, 2, 3, 5, 8, 13, 21, 34]);
-  const PRIME_SET = new Set([2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31]);
-
-  function constantScoreFor(range, offsetBase, salt) {
-    // 每个号码从 11 个常量里各取一位数字（位置随期号/盐值偏移），平均后归一化
-    const scores = [];
-    for (let n = 1; n <= range; n += 1) {
-      let total = 0;
-      for (let c = 0; c < UNIVERSAL_CONSTANTS.length; c += 1) {
-        const stream = UNIVERSAL_CONSTANTS[c].digits;
-        const pos = (offsetBase + n * 7 + c * 13 + salt * 29) % stream.length;
-        total += Number(stream[pos]) / 9;
-      }
-      scores.push({ value: n, score: total / UNIVERSAL_CONSTANTS.length });
-    }
-    return scores;
-  }
-
-  function chaosScoreFor(range, x0, r) {
-    // logistic map：x(n+1) = r·x(n)·(1-x(n))，用轨迹落桶频率当权重
-    // 初值统一归一到 (0,1)：越界时取小数部分而不是回退常量，
-    // 否则不同初值会静默退化成同一张固定权重表，混沌维度失去意义
-    let x = Number.isFinite(x0) ? ((x0 % 1) + 1) % 1 : 0.6180339887;
-    if (x === 0) x = 0.6180339887;
-    const buckets = new Map();
-    for (let i = 0; i < 720; i += 1) {
-      x = r * x * (1 - x);
-      if (x <= 0 || x >= 1 || !Number.isFinite(x)) {
-        x = (x * 7919 + 0.123456) % 1;
-        if (x <= 0) x = 0.4142135623;
-      }
-      const v = Math.min(range, 1 + Math.floor(x * range));
-      buckets.set(v, (buckets.get(v) || 0) + 1);
-    }
-    const maxCount = Math.max(...buckets.values());
-    const scores = [];
-    for (let n = 1; n <= range; n += 1) {
-      scores.push({ value: n, score: (buckets.get(n) || 0) / maxCount });
-    }
-    return scores;
-  }
-
-  function markovTransitions() {
-    // 相邻两期的号码转移频率：上一期开了 n → 下一期出现 m 的次数
-    const draws = state.analysis?.draws || [];
-    const front = new Map();
-    const back = new Map();
-    for (let i = draws.length - 1; i > 0; i -= 1) {
-      const prevF = draws[i].groups[0].balls.map(Number);
-      const nextF = draws[i - 1].groups[0].balls.map(Number);
-      for (const p of prevF) {
-        for (const m of nextF) {
-          if (!front.has(p)) front.set(p, new Map());
-          const row = front.get(p);
-          row.set(m, (row.get(m) || 0) + 1);
-        }
-      }
-      const prevB = draws[i].groups[1].balls.map(Number);
-      const nextB = draws[i - 1].groups[1].balls.map(Number);
-      for (const p of prevB) {
-        for (const m of nextB) {
-          if (!back.has(p)) back.set(p, new Map());
-          const row = back.get(p);
-          row.set(m, (row.get(m) || 0) + 1);
-        }
-      }
-    }
-    return { front, back };
-  }
-
-  // 转移矩阵只依赖 state.analysis.draws，缓存一份供前后区共用；
-  // loadAnalysis 拉到新数据后清空，保证口径跟随最新周期
-  let markovCache = null;
-  function cachedMarkov() {
-    if (!markovCache) markovCache = markovTransitions();
-    return markovCache;
-  }
-
-  function normalizeScores(scores) {
-    const max = Math.max(...scores.map((item) => item.score)) || 1;
-    return scores.map((item) => ({ value: item.value, score: item.score / max }));
-  }
-
-  function latestDrawNumbers() {
-    const draw = state.analysis?.draws?.[0];
-    if (!draw) return { front: [], back: [] };
-    return {
-      front: draw.groups[0].balls.map(Number),
-      back: draw.groups[1].balls.map(Number),
-    };
-  }
-
-  // AI 集成：7 个前区维度 + 5 个后区维度，加权合成一张「号码势能表」
-  function buildAIDimensions(context) {
-    const stats = state.analysis.stats;
-    const last = latestDrawNumbers();
-    const issueBase = Number(context.issue) || Number(stats.latestIssue) || 0;
-    const salt = (hashString(`${context.birthday}|${context.seed}|${context.nonce}|${context.index}`) % 9973) + 1;
-    const x0 =
-      ((last.front.reduce((total, n) => total + n, 0) + issueBase * 7 + context.index * 3) % 1000) /
-        1000 +
-      0.05;
-
-    const recent = new Map();
-    for (const draw of state.analysis.draws.slice(0, 10)) {
-      for (const n of draw.groups[0].balls.map(Number)) recent.set(n, (recent.get(n) || 0) + 1);
-    }
-
-    const { front: transF, back: transB } = cachedMarkov();
-    const markovScore = [];
-    for (let n = 1; n <= 35; n += 1) {
-      let total = 0;
-      for (const p of last.front) total += transF.get(p)?.get(n) || 0;
-      markovScore.push({ value: n, score: total });
-    }
-
-    const neighborScore = [];
-    for (let n = 1; n <= 35; n += 1) {
-      let total = 0;
-      for (const p of last.front) {
-        const gap = Math.abs(n - p);
-        if (gap === 1) total += 1;
-        else if (gap === 2) total += 0.45;
-      }
-      neighborScore.push({ value: n, score: total });
-    }
-
-    const cosmosScore = constantScoreFor(35, issueBase * 11, salt);
-
-    const dimsFront = {
-      '近10期热度': normalizeScores(
-        Array.from({ length: 35 }, (_, i) => ({ value: i + 1, score: recent.get(i + 1) || 0 })),
-      ),
-      '马尔可夫转移': normalizeScores(markovScore),
-      '邻号引力': normalizeScores(neighborScore),
-      '混沌轨迹': normalizeScores(chaosScoreFor(35, x0, 3.987)),
-      '宇宙常量': normalizeScores(cosmosScore),
-    };
-
-    const backMarkov = [];
-    for (let n = 1; n <= 12; n += 1) {
-      let total = 0;
-      for (const p of last.back) total += transB.get(p)?.get(n) || 0;
-      backMarkov.push({ value: n, score: total });
-    }
-
-    const dimsBack = {
-      '马尔可夫转移': normalizeScores(backMarkov),
-      '混沌轨迹': normalizeScores(chaosScoreFor(12, x0 * 1.618, 3.923)),
-      '宇宙常量': normalizeScores(constantScoreFor(12, issueBase * 17, salt)),
-    };
-
-    return { dimsFront, dimsBack, cosmosScore, issueBase, salt };
-  }
-
-  function combineDims(dims, weights, random) {
-    const values = Object.keys(dims)[0] !== undefined ? dims[Object.keys(dims)[0]] : [];
-    return values.map(({ value }) => {
-      let total = 0;
-      for (const [name, weight] of Object.entries(weights)) {
-        const hit = dims[name].find((item) => item.value === value);
-        total += weight * (hit ? hit.score : 0);
-      }
-      return { value, score: total * (0.72 + random() * 0.56) };
-    });
-  }
-
-  // 按「实际选中的前区号码」在各维度的加权得分贡献排序，
-  // 而不是照抄静态权重表——这样「本次主导维度」才名副其实
-  function topDimLabels(dims, weights, front, count = 3) {
-    return Object.entries(weights)
-      .map(([name, weight]) => ({
-        name,
-        total: (dims[name] || [])
-          .filter((item) => front.includes(item.value))
-          .reduce((sum, item) => sum + weight * item.score, 0),
-      }))
-      .sort((a, b) => b.total - a.total)
-      .slice(0, count)
-      .map((item) => item.name);
-  }
-
-  function buildCandidate(method, context) {
-    const { birthday, seed, now, index, nonce } = context;
-    let front = [];
-    let back = [];
-
-    if (method === 'birthday') {
-      const random = mulberry32(
-        hashString(`${birthday || 'today'}|${formatDateTime(now)}|${seed}|${index}|${nonce}`),
-      );
-      for (let attempt = 0; attempt < 60; attempt += 1) {
-        front = sampleUniform(random, 1, 35, 5);
-        back = sampleUniform(random, 1, 12, 2);
-        if (isPlausible(front)) return { front, back };
-      }
-      return { front, back };
-    }
-
-    if (method === 'ai') {
-      const { dimsFront, dimsBack } = buildAIDimensions(context);
-      const weightsFront = {
-        近10期热度: 0.24,
-        马尔可夫转移: 0.24,
-        邻号引力: 0.12,
-        混沌轨迹: 0.18,
-        宇宙常量: 0.22,
-      };
-      const weightsBack = { 马尔可夫转移: 0.38, 混沌轨迹: 0.28, 宇宙常量: 0.34 };
-      const combinedFront = combineDims(dimsFront, weightsFront, Math.random);
-      const combinedBack = combineDims(dimsBack, weightsBack, Math.random);
-      for (let attempt = 0; attempt < 60; attempt += 1) {
-        front = weightedSample(combinedFront, 5, (item) => 1 + item.score * 6, Math.random);
-        back = weightedSample(combinedBack, 2, (item) => 1 + item.score * 6, Math.random);
-        if (isPlausible(front) && back.length === 2) {
-          return { front, back, dims: { dimsFront, dimsBack, weightsFront } };
-        }
-      }
-      return { front, back, dims: { dimsFront, dimsBack, weightsFront } };
-    }
-
-    if (method === 'cosmos') {
-      const issueBase = Number(context.issue) || Number(state.analysis.stats.latestIssue) || 0;
-      const salt = (hashString(`${context.seed}|${context.nonce}|${index}`) % 7919) + 1;
-      const offsetBase = (issueBase * 11 + salt * 7) % 200;
-      for (let attempt = 0; attempt < 60; attempt += 1) {
-        const cosmicFront = constantScoreFor(35, offsetBase + attempt * 3, salt).map((item) => {
-          let score = item.score;
-          if (FIB_SET.has(item.value)) score *= 1.618; // 黄金分割眷顾斐波那契数
-          if (PRIME_SET.has(item.value)) score *= 1.375; // 精细结构常数眷顾素数
-          return { value: item.value, score };
-        });
-        const cosmicBack = constantScoreFor(12, offsetBase + attempt * 3 + 5, salt);
-        front = weightedSample(cosmicFront, 5, (item) => 0.4 + item.score * 4.5, Math.random);
-        back = weightedSample(cosmicBack, 2, (item) => 0.4 + item.score * 4.5, Math.random);
-        if (isPlausible(front) && back.length === 2) {
-          const used = [...new Set([...front, ...back])].map(pad2).join('、');
-          return {
-            front,
-            back,
-            cosmos: { names: UNIVERSAL_CONSTANTS.map((item) => item.name), offset: offsetBase, salt, used },
-          };
-        }
-      }
-      return { front, back };
-    }
-
-    if (method === 'chaos') {
-      const last = latestDrawNumbers();
-      const issueBase = Number(context.issue) || Number(state.analysis.stats.latestIssue) || 0;
-      const x0 =
-        (((last.front.reduce((total, n) => total + n, 37) * (1 + index) + issueBase * 13) % 997) + 7) / 1007;
-      for (let attempt = 0; attempt < 60; attempt += 1) {
-        const chaosFront = chaosScoreFor(35, x0 + attempt * 0.013, 3.9 + (attempt % 10) * 0.01);
-        const chaosBack = chaosScoreFor(12, x0 * 1.414 + attempt * 0.017, 3.85);
-        front = weightedSample(chaosFront, 5, (item) => 0.3 + item.score * 5, Math.random);
-        back = weightedSample(chaosBack, 2, (item) => 0.3 + item.score * 5, Math.random);
-        if (isPlausible(front) && back.length === 2) {
-          return {
-            front,
-            back,
-            chaos: { x0: x0.toFixed(4), r: '3.9x', source: last.front.length ? last.front.map(pad2).join(' ') : '期号' },
-          };
-        }
-      }
-      return { front, back };
-    }
-
-    if (method === 'markov') {
-      const { front: transF, back: transB } = cachedMarkov();
-      const last = latestDrawNumbers();
-      if (!last.front.length) {
-        // 没有历史数据时退化为随机
-        for (let attempt = 0; attempt < 60; attempt += 1) {
-          front = sampleUniform(cryptoRandom, 1, 35, 5);
-          back = sampleUniform(cryptoRandom, 1, 12, 2);
-          if (isPlausible(front)) return { front, back };
-        }
-        return { front, back };
-      }
-      const markovFront = [];
-      for (let n = 1; n <= 35; n += 1) {
-        let total = 0;
-        for (const p of last.front) total += transF.get(p)?.get(n) || 0;
-        markovFront.push({ value: n, score: total });
-      }
-      const markovBack = [];
-      for (let n = 1; n <= 12; n += 1) {
-        let total = 0;
-        for (const p of last.back) total += transB.get(p)?.get(n) || 0;
-        markovBack.push({ value: n, score: total });
-      }
-      for (let attempt = 0; attempt < 60; attempt += 1) {
-        front = weightedSample(markovFront, 5, (item) => 1 + item.score * 1.6, Math.random);
-        back = weightedSample(markovBack, 2, (item) => 1 + item.score * 1.6, Math.random);
-        if (isPlausible(front) && back.length === 2) {
-          const strong = [...markovFront]
-            .sort((a, b) => b.score - a.score || a.value - b.value)
-            .slice(0, 3)
-            .filter((item) => item.score > 0)
-            .map((item) => pad2(item.value))
-            .join('、');
-          return { front, back, markov: { strong } };
-        }
-      }
-      return { front, back };
-    }
-
-    for (let attempt = 0; attempt < 60; attempt += 1) {
-      front = sampleUniform(cryptoRandom, 1, 35, 5);
-      back = sampleUniform(cryptoRandom, 1, 12, 2);
-      if (isPlausible(front)) return { front, back };
-    }
-    return { front, back };
-  }
-
-  function methodReason(method, context, candidate = null) {
-    if (method === 'birthday') {
-      const birthdayLabel = context.birthday ? `生日 ${context.birthday}` : '生日未填';
-      return `${birthdayLabel} · 今日时间 ${formatDateTime(context.now)}`;
-    }
-    if (method === 'ai' && candidate?.dims) {
-      const topDims = topDimLabels(candidate.dims.dimsFront, candidate.dims.weightsFront, candidate.front, 3);
-      const leaders = Object.values(candidate.dims.dimsFront)
-        .reduce((acc, dim) => {
-          dim.forEach(({ value, score }, i) => {
-            acc[i] = (acc[i] || 0) + score;
-          });
-          return acc;
-        }, [])
-        .map((total, i) => ({ value: i + 1, score: total }))
-        .sort((a, b) => b.score - a.score || a.value - b.value)
-        .slice(0, 3)
-        .map((item) => pad2(item.value))
-        .join('、');
-      return `AI 五维加权集成（${topDims.join(' / ')} 为本次主导维度）· 全维势能最高号码 ${leaders} · 第 ${context.index + 1} 组扰动采样`;
-    }
-    if (method === 'cosmos' && candidate?.cosmos) {
-      const { names, offset, salt, used } = candidate.cosmos;
-      return `映射 ${names.join(' ')} 共 11 个宇宙通识常量的数字流（偏移 ${offset} · 盐 ${salt}），斐波那契数 ×φ、素数 ×α⁻¹ 加权 · 常量能量落于 ${used}`;
-    }
-    if (method === 'chaos' && candidate?.chaos) {
-      const { x0, r, source } = candidate.chaos;
-      return `logistic 映射 x→${r}x(1-x)，初值 x₀=${x0} 由上期号码「${source}」与期号耦合，720 步轨迹落桶频率采样`;
-    }
-    if (method === 'markov' && candidate?.markov) {
-      const last = latestDrawNumbers();
-      const lastText = last.front.length ? last.front.map(pad2).join(' ') : '—';
-      return `统计近${state.analysis.limit}期相邻两期的号码转移矩阵，由上期前区 ${lastText} 出发，转移概率最高：${candidate.markov.strong || '分布均匀'}`;
-    }
-    return `实时随机种子 · ${formatDateTime(context.now)}`;
-  }
-
   /* ---------- 预测批次：存档 / 开奖结算 ---------- */
 
   function currentBatch() {
@@ -1565,6 +1089,7 @@
     prediction.results = batch?.results || [];
     prediction.generatedAt = batch?.createdAt ? new Date(batch.createdAt) : null;
     prediction.methods = batch?.methods || [];
+    prediction.analysis = data?.analysis || prediction.analysis || null;
     prediction.analysisLimit = batch?.analysisLimit || state.analysisLimit;
     prediction.currentBatch = batch;
   }
@@ -1577,146 +1102,13 @@
       applyPredictionState(data, focusId);
       renderPredictStatus();
       renderPredictions();
+      renderPredictionAnalysis();
       renderPredictHistory();
-      syncGenerateButton();
       return data;
     } catch (error) {
       if (!silent) showToast(error.message || '预测记录加载失败', 'error');
       return null;
     }
-  }
-
-  /* ============================================================
-     生日记忆：在「你的生日」输入框下方显示上一次输入的日期
-     存储分两层：服务端 data/user-settings.json（主）+ localStorage（即时 / 降级）。
-     显示的是「本次打开页面之前」保存的那一次；本次修改只写存储、不改写显示，
-     这样「上一次」的语义才成立，下次打开页面自然更新。
-     ============================================================ */
-  const BIRTHDAY_STORE_KEY = 'dlt:lastBirthday';
-  const BIRTHDAY_RE = /^\d{4}-\d{2}-\d{2}$/;
-  let birthdayMemoryRecord = null; // { value, updatedAt } —— 仅用于展示
-  let birthdaySaveTimer = null;
-  let birthdaySaveToken = 0;
-
-  function validBirthday(value) {
-    if (!BIRTHDAY_RE.test(String(value || ''))) return false;
-    const [y, m, d] = String(value).split('-').map(Number);
-    const at = new Date(Date.UTC(y, m - 1, d));
-    if (at.getUTCFullYear() !== y || at.getUTCMonth() !== m - 1 || at.getUTCDate() !== d) return false;
-    if (y < 1900 || y > new Date().getUTCFullYear() + 1) return false;
-    return String(value) <= formatToday();
-  }
-
-  function readLocalBirthday() {
-    try {
-      const raw = window.localStorage.getItem(BIRTHDAY_STORE_KEY);
-      if (!raw) return null;
-      const data = JSON.parse(raw);
-      return validBirthday(data?.value)
-        ? { value: data.value, updatedAt: data.updatedAt || null }
-        : null;
-    } catch {
-      return null; // 隐私模式 / 存储被禁用
-    }
-  }
-
-  function writeLocalBirthday(record) {
-    try {
-      if (record && validBirthday(record.value)) {
-        window.localStorage.setItem(BIRTHDAY_STORE_KEY, JSON.stringify(record));
-      } else {
-        window.localStorage.removeItem(BIRTHDAY_STORE_KEY);
-      }
-    } catch {
-      // localStorage 不可用时静默降级，服务端存储仍可工作
-    }
-  }
-
-  function formatBirthdayMoment(iso) {
-    const at = new Date(iso);
-    if (Number.isNaN(at.getTime())) return '';
-    return new Intl.DateTimeFormat('zh-CN', {
-      timeZone: 'Asia/Shanghai',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    })
-      .format(at)
-      .replace(/\//g, '-');
-  }
-
-  function renderBirthdayMemory() {
-    if (!refs.birthdayMemory) return;
-    const record = birthdayMemoryRecord;
-    const has = Boolean(record && validBirthday(record.value));
-    refs.birthdayMemoryEmpty.hidden = has;
-    refs.birthdayMemoryValue.hidden = !has;
-    refs.birthdayMemoryTime.hidden = !has;
-    refs.birthdayMemoryFill.hidden = !has;
-    if (!has) return;
-    refs.birthdayMemoryValue.textContent = record.value;
-    const moment = record.updatedAt ? formatBirthdayMoment(record.updatedAt) : '';
-    refs.birthdayMemoryTime.textContent = moment ? `· ${moment}` : '';
-    refs.birthdayMemoryTime.hidden = !moment;
-    refs.birthdayMemoryFill.dataset.value = record.value;
-  }
-
-  async function loadBirthdayMemory() {
-    // 先渲染本地值，保证首屏不闪；再拉服务端值，取两者中较新的一条
-    birthdayMemoryRecord = readLocalBirthday();
-    renderBirthdayMemory();
-    try {
-      const data = await api('/api/settings');
-      const remote = validBirthday(data?.lastBirthday)
-        ? { value: data.lastBirthday, updatedAt: data.updatedAt || null }
-        : null;
-      const local = birthdayMemoryRecord;
-      const localAt = local?.updatedAt ? Date.parse(local.updatedAt) || 0 : 0;
-      const remoteAt = remote?.updatedAt ? Date.parse(remote.updatedAt) || 0 : 0;
-      if (remote && remoteAt >= localAt) birthdayMemoryRecord = remote;
-      else if (!local && !remote) birthdayMemoryRecord = null;
-      writeLocalBirthday(birthdayMemoryRecord);
-      renderBirthdayMemory();
-    } catch {
-      // 接口不可用（如旧版服务未重启）时保留本地值，不影响预测功能
-    }
-  }
-
-  function rememberBirthday(value) {
-    const next = String(value || '').trim();
-    if (!validBirthday(next)) return; // 清空或非法值不覆盖历史记录
-    const record = { value: next, updatedAt: new Date().toISOString() };
-    writeLocalBirthday(record); // 本地立即落盘，断网也能记住
-    window.clearTimeout(birthdaySaveTimer);
-    const token = ++birthdaySaveToken;
-    birthdaySaveTimer = window.setTimeout(async () => {
-      try {
-        await apiPost('/api/settings', { lastBirthday: next });
-      } catch {
-        if (token === birthdaySaveToken) {
-          // 服务端写入失败时本地记录仍然有效，静默降级
-        }
-      }
-    }, 300);
-  }
-
-  function fillBirthdayMemory() {
-    const value = refs.birthdayMemoryFill?.dataset.value;
-    if (!validBirthday(value) || !refs.birthdayInput) return;
-    refs.birthdayInput.value = value;
-    showToast('已填入上次输入的生日');
-  }
-
-  function syncGenerateButton() {
-    const prediction = state.prediction;
-    const locked = Boolean(prediction.activeBatch);
-    refs.generateBtn.disabled = locked || prediction.busy;
-    refs.generateBtn.classList.toggle('is-locked', locked);
-    refs.generateBtn.innerHTML = locked
-      ? '本期号码已存档 · 等待开奖'
-      : '生成下期号码 <span>→</span>';
   }
 
   function formatDrawMoment(iso) {
@@ -1784,8 +1176,8 @@
       refs.predictResults.innerHTML = `
         <div class="predict-placeholder">
           <span class="placeholder-orbit"><span></span><span></span><span></span></span>
-          <strong>还没有生成号码</strong>
-          <p>设置生日和策略，点击「生成下期号码」。生成后这一批号码会被保存，开奖后自动核对中奖情况。</p>
+          <strong>等待自动生成</strong>
+          <p>开奖结果入库后，系统会自动生成下一期号码，并根据各策略历史中奖表现调整权重。</p>
         </div>`;
       refs.predictSummary.textContent = '等待生成';
       return;
@@ -1795,9 +1187,7 @@
     const labels = [...new Set(results.map((result) => METHODS[result.method]?.label || '号码'))];
     const summary = settled
       ? `第 ${batch.targetIssue} 期 · ${results.length} 组 · 已开奖结算`
-      : `第 ${batch.targetIssue} 期 · 已存档 ${results.length} 组 · 近 ${state.prediction.analysisLimit} 期 · ${labels.join(
-          ' / ',
-        )}`;
+      : `第 ${batch.targetIssue} 期 · 自动生成 ${results.length} 组 · ${labels.join(' / ')}`;
     const viewingHistory = batch && batch.id !== homeBatch()?.id;
     refs.predictSummary.innerHTML = `${escapeHtml(summary)}${
       viewingHistory ? ' <button class="text-btn summary-back" id="backToActiveBtn" type="button">回到当前期</button>' : ''
@@ -1816,7 +1206,6 @@
       );
       renderPredictStatus();
       renderPredictions();
-      syncGenerateButton();
     });
 
     refs.predictResults.innerHTML = results
@@ -1917,114 +1306,41 @@
     prediction.analysisLimit = batch.analysisLimit || state.analysisLimit;
     renderPredictStatus();
     renderPredictions();
-    syncGenerateButton();
     refs.predictResults.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
-  async function generatePredictions() {
-    if (state.prediction.busy) return;
-    if (state.prediction.activeBatch) {
-      showToast('本期号码已存档，开奖后才能生成新一期', 'error');
+  function renderPredictionAnalysis() {
+    if (!refs.predictionAnalysis) return;
+    const analysis = state.prediction.analysis;
+    if (!analysis || !Array.isArray(analysis.methods) || !analysis.methods.length) {
+      refs.predictionAnalysis.innerHTML = '<div class="history-empty-note">还没有可统计的已结算预测。</div>';
       return;
     }
 
-    const methods = selectedMethods();
-    if (!methods.length) {
-      showToast('请至少选择一种预测策略', 'error');
-      return;
-    }
-    if ($$('#methodList input:checked').length > methods.length) {
-      showToast(`固定生成 ${PICK_COUNT} 组号码，超出部分策略本次未参与`);
-    }
+    const pct = (value) => `${((Number(value) || 0) * 100).toFixed(1)}%`;
+    const rows = analysis.methods
+      .map((item) => {
+        const width = Math.max(1, Math.min(100, Math.round((Number(item.weight) || 0) * 100)));
+        return `<tr>
+          <td><b>${escapeHtml(item.label || item.key)}</b></td>
+          <td>${Number(item.picks) || 0}</td>
+          <td>${pct(item.frontRate)}</td>
+          <td>${pct(item.backRate)}</td>
+          <td>${pct(item.winRate)}</td>
+          <td><div class="weight-cell"><span class="weight-bar method-${escapeHtml(item.color || 'blue')}"><i style="width:${width}%"></i></span><b>${pct(item.weight)}</b></div></td>
+        </tr>`;
+      })
+      .join('');
 
-    state.prediction.busy = true;
-    refs.generateBtn.disabled = true;
-    refs.generateBtn.textContent = '正在生成…';
-    try {
-      if (!state.analysis) {
-        await loadAnalysis(state.analysisLimit, { silent: true });
-      }
-      if (!state.analysis) {
-        showToast('走势数据还未加载完成，请稍后重试', 'error');
-        return;
-      }
-      if (!state.prediction.loaded) {
-        await loadPredictions({ silent: true });
-      }
-
-      const baseIssue = state.prediction.latestIssue || state.overview?.game?.issue;
-      const targetIssue = state.prediction.nextIssue;
-      if (!baseIssue || !targetIssue) {
-        showToast('暂未获取到下一期期号，请稍后重试', 'error');
-        return;
-      }
-
-      const birthday = refs.birthdayInput.value;
-      const seed = '';
-      rememberBirthday(birthday); // 生成时补存一次，兼容非 change 途径填值
-      const now = new Date();
-      state.prediction.nonce += 1;
-      const context = { birthday, seed, now, nonce: state.prediction.nonce, issue: targetIssue };
-      const results = [];
-      const seen = new Set();
-
-      for (let index = 0; index < PICK_COUNT; index += 1) {
-        const method = methods[index % methods.length];
-        const candidateKey = (item) => `${item.front.join(',')}-${item.back.join(',')}`;
-        let candidate = null;
-        let attempts = 0;
-        while (attempts < 80) {
-          candidate = buildCandidate(method, { ...context, index });
-          if (!seen.has(candidateKey(candidate))) break;
-          attempts += 1;
-        }
-        // 重试耗尽仍撞号时，退化为随机补一组不重复的，保证存档内无重复
-        if (!candidate || seen.has(candidateKey(candidate))) {
-          for (let guard = 0; guard < 200; guard += 1) {
-            const fallback = {
-              front: sampleUniform(cryptoRandom, 1, 35, 5),
-              back: sampleUniform(cryptoRandom, 1, 12, 2),
-            };
-            if (!seen.has(candidateKey(fallback))) {
-              candidate = fallback;
-              break;
-            }
-          }
-        }
-        const finalCandidate = candidate || buildCandidate(method, { ...context, index });
-        seen.add(candidateKey(finalCandidate));
-        results.push({
-          ...finalCandidate,
-          method,
-          features: computeFeatures(finalCandidate.front, finalCandidate.back),
-          reason: methodReason(method, { ...context, index }, finalCandidate),
-        });
-      }
-
-      const data = await apiPost('/api/predictions', {
-        baseIssue,
-        targetIssue,
-        targetDrawAt: state.prediction.nextDrawAt,
-        methods,
-        birthday,
-        seed,
-        analysisLimit: state.analysis.limit,
-        results,
-      });
-
-      state.predictionToken += 1; // 作废在途的 loadPredictions，避免把刚生成的批次盖掉
-      applyPredictionState(data, data?.created?.id);
-      renderPredictStatus();
-      renderPredictions();
-      renderPredictHistory();
-      updateLiveClock();
-      showToast(`第 ${targetIssue} 期号码已存档，等待开奖`);
-    } catch (error) {
-      showToast(error.message || '生成失败，请稍后重试', 'error');
-    } finally {
-      state.prediction.busy = false;
-      syncGenerateButton();
-    }
+    const baseline = analysis.baseline || {};
+    refs.predictionAnalysis.innerHTML = `
+      <div class="table-wrap">
+        <table class="history-table analysis-table">
+          <thead><tr><th>策略</th><th>已结算注数</th><th>前区命中率</th><th>后区命中率</th><th>中奖率</th><th>下期权重</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+      <p class="analysis-note">${escapeHtml(analysis.note || '')} · 同期整体基线：前区 ${pct(baseline.frontRate)} / 后区 ${pct(baseline.backRate)} / 中奖 ${pct(baseline.winRate)}</p>`;
   }
 
   function updateLiveClock() {
@@ -2267,15 +1583,6 @@
     refs.clearBtn.addEventListener('click', clearCheck);
     refs.checkBtn.addEventListener('click', checkNumbers);
 
-    refs.predictCount?.addEventListener('click', (event) => {
-      const button = event.target.closest('[data-count]');
-      if (!button) return;
-      state.prediction.count = PICK_COUNT;
-      $$('button', refs.predictCount).forEach((item) => item.classList.toggle('is-active', item === button));
-    });
-    refs.birthdayInput.addEventListener('change', () => rememberBirthday(refs.birthdayInput.value));
-    refs.birthdayMemoryFill.addEventListener('click', fillBirthdayMemory);
-    refs.generateBtn.addEventListener('click', generatePredictions);
     refs.copyAllBtn.addEventListener('click', copyAllPredictions);
     refs.predictResults.addEventListener('click', (event) => {
       const button = event.target.closest('[data-copy-index]');
@@ -2317,8 +1624,6 @@
     cacheRefs();
     bindEvents();
     renderCheckForm();
-    refs.birthdayInput.max = formatToday();
-    loadBirthdayMemory();
     updateLiveClock();
 
     const hash = window.location.hash.replace('#', '');
