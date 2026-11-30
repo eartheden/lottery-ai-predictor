@@ -172,7 +172,9 @@ async function collectLive() {
   BASE = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [path.join(ROOT, 'server.mjs')], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1' },
+    // 快照构建只负责抓数据，不负责发通知：临时后端自动生成下期预测时不能抢先推送，
+    // 否则会出现「预测先到、开奖结果后到」。通知统一由 refresh-and-push.sh 按顺序发。
+    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', SKIP_NOTIFY: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stderr = '';

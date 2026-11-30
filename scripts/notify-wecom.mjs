@@ -362,6 +362,16 @@ async function main() {
       ? batches.find((b) => String(b.id) === batchIdArg)
       : batches.find((b) => b.status === 'pending');
     if (!batch) throw new Error(batchIdArg ? `找不到预测批次 ${batchIdArg}` : '没有待开奖的预测批次');
+    // 顺序约束：预测基于的那一期开奖结果必须先发出去。
+    // 否则页面被访问时后端一生成预测就推送，用户会先收到下期号码、后收到上期开奖结果。
+    const baseIssue = String(batch.baseIssue || '');
+    const lastIssue = String(state.lastIssue || '');
+    if (!FORCE && baseIssue && lastIssue !== baseIssue) {
+      console.log(
+        `开奖结果 ${baseIssue} 期还没通知过（当前已通知到 ${lastIssue || '无'}），先不发预测，等开奖结果发出后再补`,
+      );
+      return;
+    }
     message = buildPredictionMessage(batch);
     dedupeKey = 'lastPredictionBatchId';
     dedupeValue = String(batch.id);
@@ -420,10 +430,13 @@ async function main() {
   // 写前重新读取，避免与另一路通知（开奖 / 预测）并发时把对方的去重键覆盖回旧值；
   // 临时文件 + rename 保证不会写出半截 JSON。
   const latestState = readJson(STATE_FILE) || state;
+  const nowIso = new Date().toISOString();
   const nextState = {
     ...latestState,
     [dedupeKey]: dedupeValue,
-    notifiedAt: new Date().toISOString(),
+    // 分别记开奖/预测各自的发送时间，避免一个键覆盖另一个，排查顺序问题时能看清谁先到
+    [`${dedupeKey}At`]: nowIso,
+    notifiedAt: nowIso,
     channel,
   };
   const tmp = `${STATE_FILE}.${process.pid}.tmp`;

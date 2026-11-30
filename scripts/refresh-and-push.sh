@@ -54,6 +54,16 @@ else
     NOTIFY_STATUS="failed"
     echo "！企业微信通知失败，详见上方日志"
   fi
+
+  # 顺序铁律：开奖结果先发，下期预测后发。
+  # 快照构建时临时后端已用 SKIP_NOTIFY=1 压住预测推送，这里按正确顺序补发；
+  # 若开奖结果没发成，notify-wecom.mjs 自身也会拒绝发预测（防止再次倒序）。
+  echo "== 推送下期预测"
+  if node scripts/notify-wecom.mjs --prediction; then
+    echo "== 下期预测通知处理完毕"
+  else
+    echo "！下期预测通知失败，不阻塞流程（预测已存档，页面可见）"
+  fi
 fi
 
 if [ "$PUSH_STATUS" = "failed" ]; then
