@@ -10,8 +10,8 @@
  * 顺序铁律：下期预测必须晚于它基于的那一期开奖结果（见 baseIssue 守卫）。
  *
  * 邮件通道（按优先级）：
- *   1) SMTP —— data/wecom-config.json 的 email.pass（163 授权码）或环境变量 SMTP_PASS
- *   2) 出件箱 —— 没配 SMTP 时把邮件写成 data/outbox/*.json，由 agent 用 AgentMail 发出
+ *   1) AgentMail 队列 —— 把邮件写成 data/outbox/*.json，由 agent 用 AgentMail 投递（默认，无需任何邮箱授权码）
+ *   2) SMTP —— 仅当你确实要用某个邮箱身份直发时，配 data/wecom-config.json 的 email.pass（该邮箱的客户端授权码）
  *
  * 用法：
  *   node scripts/notify.mjs                # 有新期号就发开奖结果
@@ -149,81 +149,283 @@ function evaluatePredictions(issue, front, back) {
   };
 }
 
+/* ---------------- 邮件正文（喜庆风格模板） ---------------- */
+
+const RED = '#c1272d';
+const RED_LIGHT = '#e2453f';
+const GOLD = '#c8963e';
+const GOLD_LIGHT = '#f6e0b5';
+const BLUE = '#1f6fb2';
+const CREAM = '#fff9f0';
+const INK = '#6b4a2b';
+const FONT = `-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif`;
+
+const pad2 = (n) => String(n).padStart(2, '0');
+
+/** 号码球：前区红球、后区蓝球，球体感靠圆角 + 高光渐变 */
+function ballHtml(nums, from, to) {
+  const cells = nums
+    .map(
+      (n) =>
+        `<td style="padding:0 4px"><div style="width:38px;height:38px;line-height:38px;text-align:center;` +
+        `border-radius:19px;background:linear-gradient(160deg,${from},${to});color:#fff;font-size:16px;` +
+        `font-weight:700;font-family:${FONT}">${pad2(n)}</div></td>`,
+    )
+    .join('');
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 auto"><tr>${cells}</tr></table>`;
+}
+
+function plusSign() {
+  return `<td style="padding:0 6px;color:${GOLD};font-size:20px;font-weight:700">+</td>`;
+}
+
+function ballRow(front, back) {
+  const cells = front
+    .map(
+      (n) =>
+        `<td style="padding:0 4px"><div style="width:38px;height:38px;line-height:38px;text-align:center;` +
+        `border-radius:19px;background:linear-gradient(160deg,#e8564c,#a51f24);color:#fff;font-size:16px;` +
+        `font-weight:700;font-family:${FONT}">${pad2(n)}</div></td>`,
+    )
+    .join('');
+  const cellsBack = back
+    .map(
+      (n) =>
+        `<td style="padding:0 4px"><div style="width:38px;height:38px;line-height:38px;text-align:center;` +
+        `border-radius:19px;background:linear-gradient(160deg,#4a95d4,#155a93);color:#fff;font-size:16px;` +
+        `font-weight:700;font-family:${FONT}">${pad2(n)}</div></td>`,
+    )
+    .join('');
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 auto"><tr>${cells}${plusSign()}${cellsBack}</tr></table>`;
+}
+
+/** 邮件外壳：红金喜庆卡片 */
+function shell({ headline, kicker, sub, content, footerNote }) {
+  return `<div style="margin:0;padding:24px 12px;background:${CREAM}">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:600px;margin:0 auto;background:#fffdf9;border-radius:16px;overflow:hidden;border:1px solid ${GOLD_LIGHT};font-family:${FONT}">
+    <tr>
+      <td style="background:linear-gradient(135deg,${RED},${RED_LIGHT});padding:0">
+        <div style="height:5px;background:linear-gradient(90deg,${GOLD},#f0cf8e,${GOLD})"></div>
+        <div style="padding:22px 26px 24px;color:#fff;text-align:center">
+          <div style="font-size:12px;letter-spacing:4px;color:#ffe6c7;opacity:.95">中国体育彩票 · 超级大乐透</div>
+          <div style="font-size:26px;font-weight:800;margin-top:8px;letter-spacing:1px">${headline}</div>
+          <div style="font-size:13px;color:#ffd9b8;margin-top:8px">${kicker}</div>
+          <div style="font-size:12px;color:#ffe6c7;margin-top:6px;opacity:.9">${sub}</div>
+        </div>
+      </td>
+    </tr>
+    <tr><td style="padding:24px 26px 8px">${content}</td></tr>
+    <tr>
+      <td style="padding:14px 26px 22px;border-top:1px dashed ${GOLD_LIGHT}">
+        <div style="font-size:12px;color:#a3856a;line-height:1.8;text-align:center">
+          ${footerNote || ''}
+        </div>
+      </td>
+    </tr>
+  </table>
+</div>`;
+}
+
+/** 按钮：金边红底 */
+function button(label, href) {
+  return `<a href="${href}" style="display:inline-block;padding:11px 26px;background:linear-gradient(135deg,${RED},${RED_LIGHT});color:#fff;text-decoration:none;border-radius:22px;font-size:14px;font-weight:700;border:1px solid #f0cf8e">${label}</a>`;
+}
+
 function buildMessage(snapshot) {
   const game = snapshot?.overview?.game || {};
   const issue = String(game.issue || snapshot?.latestIssue || '');
   const { front, back } = ballsOf(game);
-  const pad = (n) => String(n).padStart(2, '0');
   const prizes = Array.isArray(game.prizeLevels) ? game.prizeLevels : [];
   const first = prizes.find((p) => p.name === '一等奖');
   const second = prizes.find((p) => p.name === '二等奖');
   const next = beijing(game?.next?.drawAt || snapshot?.nextDrawAt);
-
-  const lines = [];
-  lines.push(`开奖日期：${game.drawDate || '-'}`);
-  lines.push(`开奖号码：${front.map(pad).join(' ')}   +   ${back.map(pad).join(' ')}`);
-  lines.push('');
-  if (first) lines.push(`一等奖：${first.winners} 注 · 单注 ${money(first.amount) || '-'}`);
-  if (second) lines.push(`二等奖：${second.winners} 注 · 单注 ${money(second.amount) || '-'}`);
-  lines.push(`奖池：${money(game.pool) || '-'}　本期销量：${money(game.sales) || '-'}`);
-
   const pred = evaluatePredictions(issue, front, back);
+
+  /* ---- 纯文本版 ---- */
+  const t = [];
+  t.push(`★ 中国体育彩票 · 超级大乐透 ★`);
+  t.push(`第 ${issue} 期 开奖喜报`);
+  t.push(`开奖日期：${game.drawDate || '-'}`);
+  t.push('');
+  t.push(`【本期开奖号码】`);
+  t.push(`${front.map(pad2).join(' ')}  +  ${back.map(pad2).join(' ')}`);
+  t.push('');
+  if (first) t.push(`一等奖：${first.winners} 注 · 单注 ${money(first.amount) || '-'}`);
+  if (second) t.push(`二等奖：${second.winners} 注 · 单注 ${money(second.amount) || '-'}`);
+  t.push(`奖池滚存：${money(game.pool) || '-'}　本期销量：${money(game.sales) || '-'}`);
   if (pred) {
-    lines.push('');
+    t.push('');
     if (pred.winCount > 0) {
-      lines.push(`本期预测：${pred.total} 组中 ${pred.winCount} 组中奖，最高 ${pred.best}`);
-      lines.push(`　${pred.lines.join('；')}`);
+      t.push(`本期预测战绩：${pred.total} 组中 ${pred.winCount} 组中奖，最高 ${pred.best}`);
+      t.push(`　${pred.lines.join('；')}`);
     } else {
-      lines.push(`本期预测：${pred.total} 组均未中奖（前区最多命中 ${pred.maxFront} 个）`);
+      t.push(`本期预测战绩：${pred.total} 组均未中奖（前区最多命中 ${pred.maxFront} 个）`);
+      t.push('　下期继续，好运在路上');
     }
   }
-
   if (next) {
-    lines.push('');
-    lines.push(`下期开奖：${next}`);
+    t.push('');
+    t.push(`下期开奖：${next}`);
   }
   if (pushStatusArg === 'failed') {
-    lines.push('');
-    lines.push('注意：本次快照推送 GitHub 失败（网络问题），线上页面可能仍是上一期。');
+    t.push('');
+    t.push('注意：本次快照推送 GitHub 失败（网络问题），线上页面可能仍是上一期。');
   }
-  lines.push('');
-  lines.push(`查看完整走势与预测：${SITE}`);
+  t.push('');
+  t.push(`查看完整走势与预测：${SITE}`);
+  t.push('理性购彩，量力而行，祝您好运连连！');
 
-  const title = `大乐透 ${issue} 期开奖结果`;
-  return { issue, title, text: lines.join('\n') };
+  /* ---- HTML 版 ---- */
+  const prizeBlock =
+    first || second
+      ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:18px 0 6px">
+          <tr>
+            ${
+              first
+                ? `<td width="50%" style="padding:0 5px 0 0"><div style="background:#fffdf5;border:1px solid ${GOLD_LIGHT};border-radius:12px;padding:14px 12px;text-align:center">
+                    <div style="font-size:12px;color:${GOLD};letter-spacing:1px">一等奖</div>
+                    <div style="font-size:22px;font-weight:800;color:${RED};margin-top:4px">${money(first.amount) || '-'}</div>
+                    <div style="font-size:12px;color:${INK};margin-top:4px">${first.winners} 注中出</div>
+                  </div></td>`
+                : ''
+            }
+            ${
+              second
+                ? `<td width="50%" style="padding:0 0 0 5px"><div style="background:#fffdf5;border:1px solid ${GOLD_LIGHT};border-radius:12px;padding:14px 12px;text-align:center">
+                    <div style="font-size:12px;color:${GOLD};letter-spacing:1px">二等奖</div>
+                    <div style="font-size:22px;font-weight:800;color:${RED};margin-top:4px">${money(second.amount) || '-'}</div>
+                    <div style="font-size:12px;color:${INK};margin-top:4px">${second.winners} 注中出</div>
+                  </div></td>`
+                : ''
+            }
+          </tr>
+        </table>`
+      : '';
+
+  const poolRow = `<div style="background:linear-gradient(135deg,#fff4e2,#ffe9cd);border-radius:10px;padding:12px 16px;margin-top:12px;text-align:center;font-size:13px;color:${INK}">
+      奖池滚存 <strong style="color:${RED};font-size:15px">${money(game.pool) || '-'}</strong>
+      　·　本期销量 <strong style="color:${RED};font-size:15px">${money(game.sales) || '-'}</strong>
+    </div>`;
+
+  const predBlock = pred
+    ? `<div style="margin-top:16px;border-left:3px solid ${GOLD};background:#fffdf5;padding:12px 14px;border-radius:0 10px 10px 0">
+        <div style="font-size:13px;color:${GOLD};font-weight:700;letter-spacing:1px">本期预测战绩</div>
+        <div style="font-size:13px;color:${INK};margin-top:6px;line-height:1.7">
+          ${
+            pred.winCount > 0
+              ? `${pred.total} 组中 <strong style="color:${RED}">${pred.winCount} 组中奖</strong>，最高 <strong style="color:${RED}">${pred.best}</strong><br><span style="color:#96795c">${pred.lines.join('；')}</span>`
+              : `${pred.total} 组均未中奖（前区最多命中 ${pred.maxFront} 个）<br><span style="color:#96795c">下期继续，好运在路上</span>`
+          }
+        </div>
+      </div>`
+    : '';
+
+  const nextBlock = next
+    ? `<div style="margin-top:18px;text-align:center;background:linear-gradient(135deg,${RED},${RED_LIGHT});border-radius:14px;padding:16px 14px;color:#fff">
+        <div style="font-size:12px;letter-spacing:2px;color:#ffe6c7">下 期 开 奖 时 间</div>
+        <div style="font-size:19px;font-weight:800;margin-top:6px">${next}</div>
+        <div style="margin-top:12px">${button('查看走势与预测', SITE)}</div>
+      </div>`
+    : `<div style="margin-top:18px;text-align:center">${button('查看走势与预测', SITE)}</div>`;
+
+  const warnBlock =
+    pushStatusArg === 'failed'
+      ? `<div style="margin-top:14px;font-size:12px;color:#a0410d;background:#fff3e6;border-radius:8px;padding:10px 12px">注意：本次快照推送 GitHub 失败（网络问题），线上页面可能仍是上一期。</div>`
+      : '';
+
+  const html = shell({
+    headline: `第 ${issue} 期 · 开奖喜报`,
+    kicker: `${game.drawDate || ''} 开奖 · 幸运揭晓`,
+    sub: '愿这一期的好运，落在您身上',
+    content: `
+      <div style="text-align:center;font-size:12px;color:${GOLD};letter-spacing:5px">本 期 开 奖 号 码</div>
+      <div style="margin:14px 0 4px">${ballRow(front, back)}</div>
+      <div style="text-align:center;font-size:11px;color:#b79c80;margin-top:10px">前区 5 个 · 后区 2 个</div>
+      ${prizeBlock}
+      ${poolRow}
+      ${predBlock}
+      ${nextBlock}
+      ${warnBlock}
+    `,
+    footerNote: `开奖结果以中国体育彩票官方公告为准，本邮件仅作信息汇总。<br>理性购彩，量力而行，祝您好运连连！`,
+  });
+
+  const title = `【喜报】大乐透第 ${issue} 期开奖结果`;
+  return { issue, title, text: t.join('\n'), html };
 }
 
 /** 下期预测生成后推送：把整批号码发到邮箱 */
 function buildPredictionMessage(batch) {
   const issue = String(batch?.targetIssue || '');
-  const pad = (n) => String(n).padStart(2, '0');
   const methods = Array.isArray(batch?.methods) && batch.methods.length
     ? batch.methods.map((m) => METHOD_LABELS[m] || m).join(' / ')
     : '—';
   const created = beijing(batch?.createdAt);
   const next = beijing(batch?.targetDrawAt);
-
-  const lines = [];
-  lines.push(`目标期号：${issue}`);
-  lines.push(`基于期号：${batch?.baseIssue || '-'}`);
-  lines.push(`生成时间：${created || '-'}`);
-  if (next) lines.push(`开奖时间：${next}`);
-  lines.push(`生成策略：${methods}`);
-  lines.push('');
   const results = Array.isArray(batch?.results) ? batch.results : [];
-  results.forEach((pick, i) => {
-    const front = (pick.front || []).map(Number).map(pad).join(' ');
-    const back = (pick.back || []).map(Number).map(pad).join(' ');
-    const label = METHOD_LABELS[pick.method] || pick.method || '—';
-    lines.push(`${i + 1}. ${front}  +  ${back}　（${label}）`);
-  });
-  lines.push('');
-  lines.push('开奖为独立随机事件，号码仅供娱乐参考。');
-  lines.push('');
-  lines.push(`查看完整走势与预测：${SITE}`);
 
-  const title = `大乐透 ${issue} 期下期预测`;
-  return { issue, title, text: lines.join('\n') };
+  /* ---- 纯文本版 ---- */
+  const t = [];
+  t.push('★ 中国体育彩票 · 超级大乐透 ★');
+  t.push(`第 ${issue} 期 幸运号码已备好`);
+  t.push(`基于 ${batch?.baseIssue || '-'} 期开奖，生成于 ${created || '-'}`);
+  if (next) t.push(`开奖时间：${next}`);
+  t.push(`本期策略：${methods}`);
+  t.push('');
+  results.forEach((pick, i) => {
+    const front = (pick.front || []).map(Number).map(pad2).join(' ');
+    const back = (pick.back || []).map(Number).map(pad2).join(' ');
+    const label = METHOD_LABELS[pick.method] || pick.method || '—';
+    t.push(`${i + 1}. ${front}  +  ${back}　（${label}）`);
+  });
+  t.push('');
+  t.push(`查看完整走势与预测：${SITE}`);
+  t.push('开奖为独立随机事件，号码仅供娱乐参考。理性购彩，量力而行，祝您好运连连！');
+
+  /* ---- HTML 版 ---- */
+  const chips = Array.isArray(batch?.methods)
+    ? batch.methods
+        .map(
+          (m) =>
+            `<span style="display:inline-block;padding:3px 10px;margin:3px 4px 0 0;background:#fff4e2;border:1px solid ${GOLD_LIGHT};border-radius:10px;font-size:12px;color:${GOLD}">${METHOD_LABELS[m] || m}</span>`,
+        )
+        .join('')
+    : '';
+
+  const rows = results
+    .map((pick, i) => {
+      const front = (pick.front || []).map(Number);
+      const back = (pick.back || []).map(Number);
+      const label = METHOD_LABELS[pick.method] || pick.method || '—';
+      return `<tr>
+        <td style="padding:12px 0;border-bottom:1px dashed ${GOLD_LIGHT}">
+          <div style="font-size:12px;color:${GOLD};margin-bottom:8px;letter-spacing:1px">第 ${i + 1} 注　<span style="color:#b79c80">${label}</span></div>
+          ${ballRow(front, back)}
+        </td>
+      </tr>`;
+    })
+    .join('');
+
+  const html = shell({
+    headline: `第 ${issue} 期 · 幸运号码`,
+    kicker: `基于第 ${batch?.baseIssue || '-'} 期开奖测算 · 生成于 ${created || '-'}`,
+    sub: next ? `开奖时间 ${next}` : '祝您好运连连',
+    content: `
+      <div style="text-align:center;font-size:12px;color:${GOLD};letter-spacing:5px">本 期 推 荐 号 码</div>
+      <div style="text-align:center;margin-top:10px">${chips}</div>
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-top:8px">
+        ${rows}
+      </table>
+      <div style="margin-top:18px;text-align:center;background:linear-gradient(135deg,${RED},${RED_LIGHT});border-radius:14px;padding:16px 14px;color:#fff">
+        <div style="font-size:13px;letter-spacing:2px;color:#ffe6c7">好 运 已 备 好</div>
+        <div style="margin-top:10px">${button('查看完整走势', SITE)}</div>
+      </div>
+    `,
+    footerNote: `开奖为独立随机事件，号码仅供娱乐参考。<br>理性购彩，量力而行，祝您好运连连！`,
+  });
+
+  const title = `【下期号码】大乐透第 ${issue} 期推荐`;
+  return { issue, title, text: t.join('\n'), html };
 }
 
 /* ---------------- 邮件通道 ---------------- */
@@ -266,9 +468,8 @@ function textToHtml(text) {
   );
 }
 
-function buildMime(email, subject, text) {
+function buildMime(email, subject, text, html) {
   const boundary = `--dlt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-  const html = textToHtml(text);
   return [
     `From: ${encodeHeader('大乐透数据中心')} <${email.from}>`,
     `To: <${email.to}>`,
@@ -292,8 +493,8 @@ function buildMime(email, subject, text) {
 }
 
 /** 极简 SMTP 客户端（隐式 TLS，够 163/QQ/企业邮箱用），零依赖 */
-function smtpSend(email, subject, text) {
-  const message = buildMime(email, subject, text);
+function smtpSend(email, subject, text, html) {
+  const message = buildMime(email, subject, text, html);
   // 正文全部 base64，只有空行可能以点开头，这里统一做点填充，保险
   const data = message
     .split('\r\n')
@@ -364,14 +565,14 @@ function smtpSend(email, subject, text) {
   });
 }
 
-/** 兜底：没配 SMTP 授权码时，把邮件落成文件，交给 agent 用 AgentMail 发 */
-function writeOutbox(subject, text, email) {
+/** 邮件入队：写成 data/outbox/*.json，交给 agent 用 AgentMail 投递（投递方是 AgentMail，不需要收件箱授权码） */
+function writeOutbox(subject, text, html, email) {
   fs.mkdirSync(OUTBOX_DIR, { recursive: true });
   const name = `${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
   const file = path.join(OUTBOX_DIR, name);
   fs.writeFileSync(
     file,
-    JSON.stringify({ to: email.to, subject, text, createdAt: new Date().toISOString() }, null, 2),
+    JSON.stringify({ to: email.to, subject, text, html, createdAt: new Date().toISOString() }, null, 2),
   );
   return path.relative(ROOT, file);
 }
@@ -411,7 +612,7 @@ async function main() {
     dedupeValue = String(message.issue);
   }
 
-  const { issue, title, text } = message;
+  const { issue, title, text, html } = message;
   if (!issue) throw new Error('没有期号');
 
   if (!FORCE && String(state[dedupeKey]) === String(dedupeValue)) {
@@ -432,13 +633,13 @@ async function main() {
   let channel;
   let note = '';
   if (email.pass) {
-    await smtpSend(email, title, text);
+    await smtpSend(email, title, text, html);
     channel = 'smtp';
   } else {
-    // 没配授权码不静默丢通知：落成文件，明确告诉调用方「还差最后一步」
-    const file = writeOutbox(title, text, email);
+    // 默认走队列：脚本只负责组稿与去重，实际投递由 agent 的 AgentMail 完成
+    const file = writeOutbox(title, text, html, email);
     channel = 'outbox';
-    note = `未配置 SMTP 授权码，邮件已写入 ${file}，需由 AgentMail 发出`;
+    note = `邮件已入队 ${file}，由 AgentMail 投递`;
   }
 
   console.log(
