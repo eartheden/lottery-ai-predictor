@@ -99,7 +99,7 @@ HOST=0.0.0.0 PORT=8787 ./start.sh
 │   ├── predict-engine.mjs  # 中奖分析、动态权重与 5 组号码自动生成
 │   ├── build-static.mjs    # 抓取后端接口生成 GitHub Pages 静态快照
 │   ├── refresh-and-push.sh # 每日刷新快照并推送
-│   └── notify-wecom.mjs    # 开奖 / 预测结果微信通知
+│   └── notify.mjs         # 开奖 / 预测结果邮件通知
 ├── public/
 │   ├── index.html          # 页面结构
 │   ├── styles.css          # 深色主题、图表与响应式布局

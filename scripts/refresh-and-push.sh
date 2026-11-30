@@ -1,7 +1,7 @@
 #!/bin/bash
 # 每天刷新开奖快照并推送到 GitHub，Pages 收到 push 后自动重新发布。
 # 体彩官网只在开奖后才有新数据，没新期号时不会产生空提交。
-# 抓完之后若有新期号，顺带把开奖结果推送到企业微信（scripts/notify-wecom.mjs）。
+# 抓完之后若有新期号，顺带把开奖结果发邮件（scripts/notify.mjs）。
 set -e
 cd "$(dirname "$0")/.."
 
@@ -42,24 +42,24 @@ if [ "$PUSH_STATUS" = "none" ]; then
   fi
 fi
 
-echo "== 企业微信通知"
+echo "== 邮件通知"
 NOTIFY_STATUS="skipped"
 if [ "${SKIP_NOTIFY:-0}" = "1" ]; then
-  echo "SKIP_NOTIFY=1，跳过企业微信通知"
+  echo "SKIP_NOTIFY=1，跳过邮件通知"
 else
   # 通知失败不中断抓取/推送成果，但用独立退出码 2 暴露出来，避免默默漏通知
-  if node scripts/notify-wecom.mjs --push-status "$PUSH_STATUS"; then
+  if node scripts/notify.mjs --push-status "$PUSH_STATUS"; then
     NOTIFY_STATUS="ok"
   else
     NOTIFY_STATUS="failed"
-    echo "！企业微信通知失败，详见上方日志"
+    echo "！邮件通知失败，详见上方日志"
   fi
 
   # 顺序铁律：开奖结果先发，下期预测后发。
   # 快照构建时临时后端已用 SKIP_NOTIFY=1 压住预测推送，这里按正确顺序补发；
-  # 若开奖结果没发成，notify-wecom.mjs 自身也会拒绝发预测（防止再次倒序）。
+  # 若开奖结果没发成，notify.mjs 自身也会拒绝发预测（防止再次倒序）。
   echo "== 推送下期预测"
-  if node scripts/notify-wecom.mjs --prediction; then
+  if node scripts/notify.mjs --prediction; then
     echo "== 下期预测通知处理完毕"
   else
     echo "！下期预测通知失败，不阻塞流程（预测已存档，页面可见）"

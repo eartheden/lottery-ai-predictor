@@ -788,7 +788,7 @@ function notifyPredictionBatch(batch) {
     const child = spawn(
       process.execPath,
       [
-        path.join(__dirname, 'scripts', 'notify-wecom.mjs'),
+        path.join(__dirname, 'scripts', 'notify.mjs'),
         '--prediction',
         '--batch-id',
         String(batch.id),
