@@ -98,7 +98,7 @@ HOST=0.0.0.0 PORT=8787 ./start.sh
 ├── scripts/
 │   ├── predict-engine.mjs  # 中奖分析、动态权重与 5 组号码自动生成
 │   ├── build-static.mjs    # 抓取后端接口生成 GitHub Pages 静态快照
-│   ├── refresh-and-push.sh # 每日刷新快照并推送
+│   ├── refresh-and-push.sh # 开奖日刷新快照并推送（nextDrawAt 闸门，--force 可强制）
 │   └── notify.mjs         # 开奖 / 预测结果邮件通知
 ├── public/
 │   ├── index.html          # 页面结构
@@ -115,5 +115,6 @@ HOST=0.0.0.0 PORT=8787 ./start.sh
 
 ## 说明
 
+- 自动化只在开奖日（周一 / 周三 / 周六 22:30）运行；脚本还会用快照里的 `nextDrawAt` 做闸门，时间未到就直接跳过抓取与通知，休市、挪期也能自适应。
 - 本项目为非官方工具，仅用于信息查询与学习。
 - 请理性购彩，未满 18 周岁禁止购彩。
