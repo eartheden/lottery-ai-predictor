@@ -3,13 +3,12 @@
  * 中奖分析 + 自动预测引擎（纯计算，浏览器与 Node 都可复用）
  *
  * 输入：已结算的历史预测批次 + 近期开奖记录
- * 输出：各策略的中奖分析、动态权重、下一期自动生成的 5 组号码
+ * 输出：各策略的中奖分析、动态权重、下一期自动生成的 6 组号码
  *
- * 设计要点（参考 GitHub 上 lottery_easy 的「误差驱动学习」思路）：
- * 1. 只统计已结算批次，按时间衰减，避免很久以前的战绩 dominate；
- * 2. 命中率先做平滑再和同期整体基线比较，样本少时不轻易给极端权重；
- * 3. 权重设下限，保证任何策略都不会被完全锁死；
- * 4. 随机源由「目标期号 + 权重指纹」决定，同一批输入重复构建不会换号。
+ * 设计要点：
+ * 1. 每种策略固定 1 组，6 种策略正好 6 组；权重只用于展示与分析，不再决定配额；
+ * 2. 中奖分析只统计已结算批次，按时间衰减，命中率先平滑再和整体基线比较；
+ * 3. 随机源由「目标期号 + 策略列表」决定，同一期号重复构建不会换号。
  */
 import { analyzeGod, godPickForIssue } from './god-engine.mjs';
 
@@ -23,7 +22,7 @@ export const METHODS = [
 ];
 
 export const METHOD_KEYS = new Set(METHODS.map((item) => item.key));
-export const PICK_COUNT = 5;
+export const PICK_COUNT = 6;
 
 const METHOD_MAP = new Map(METHODS.map((item) => [item.key, item]));
 const MIN_WEIGHT = 0.08;
@@ -414,7 +413,10 @@ export function needsAutoBatch(batches, nextIssue) {
   );
 }
 
-/** 按权重分配 5 组：最大余数法，权重高的策略拿更多组数 */
+/**
+ * 按权重分配组数（最大余数法）。自动批次已改为「每策略固定 1 组」，
+ * 此函数仅保留给外部按权重分配的场景，不再参与 generatePredictionBatch。
+ */
 export function allocateByWeight(weights, count = PICK_COUNT) {
   const entries = METHODS.map((meta) => ({
     key: meta.key,
@@ -560,14 +562,15 @@ export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssu
     throw new Error('期号格式不正确');
   }
 
-  const weights = analysis?.weights && typeof analysis.weights === 'object' ? analysis.weights : {};
-  const fingerprint = JSON.stringify(weights);
+  // 每策略固定 1 组：6 种策略正好 6 组。种子固定为策略列表，
+  // 这样战绩（权重）变化不会改变同一期的号码，权重只用于分析与展示。
+  const fingerprint = METHODS.map((item) => item.key).join(',');
   const random = mulberry32(hashString(`${targetIssue}|${fingerprint}`));
   const issueBase = Number(targetIssue) || 0;
   const salt = (hashString(fingerprint) % 9000) + 1;
-  const allocation = allocateByWeight(weights);
+  const allocation = METHODS.map((item) => ({ key: item.key, count: 1 }));
 
-  // 神之预测只做一次 260 期规律挖掘，5 组采样复用同一份分析结果
+  // 神之预测只做一次 600 期规律挖掘，6 组采样复用同一份分析结果
   let god = null;
   if (allocation.some((slot) => slot.key === 'god')) {
     try {
@@ -583,12 +586,11 @@ export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssu
   let index = 0;
   for (const slot of allocation) {
     for (let n = 0; n < slot.count; n += 1) {
-      const weight = Number(weights[slot.key]) || 0;
       let candidate = null;
       let attempts = 0;
       const keyOf = (item) => `${item.front.join(',')}-${item.back.join(',')}`;
       while (attempts < 80) {
-        candidate = candidateFor(slot.key, { draws, issueBase, salt, index, weight, god, targetIssue }, random);
+        candidate = candidateFor(slot.key, { draws, issueBase, salt, index, god, targetIssue }, random);
         if (!seen.has(keyOf(candidate))) break;
         attempts += 1;
         index += 1;
@@ -612,7 +614,7 @@ export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssu
         front: candidate.front,
         back: candidate.back,
         method: slot.key,
-        reason: `动态权重 ${(weight * 100).toFixed(1)}% · ${candidate.extra}`,
+        reason: `固定配额 1 组 · ${candidate.extra}`,
         features: computeFeatures(candidate.front, candidate.back),
         ...(candidate.rules ? { rules: candidate.rules } : {}),
       });
