@@ -27,6 +27,7 @@
     chaos: { label: '混沌动力学', short: '混沌', color: 'orange' },
     markov: { label: '马尔可夫链', short: '链式', color: 'green' },
     god: { label: '神之预测', short: '神算', color: 'gold' },
+    math: { label: '数学模型集成', short: '模型', color: 'indigo' },
     // 已下线策略：仅用于历史批次回显，新生成不再可选
     birthday: { label: '生日 + 今日时间（已下线）', short: '生日', color: 'purple', retired: true },
     history: { label: '历史热度（已下线）', short: '热度', color: 'red', retired: true },
@@ -64,6 +65,7 @@
       activeBatch: null,
       batches: [],
       godPrediction: null,
+      mathPrediction: null,
       latestIssue: null,
       nextIssue: null,
       nextDrawAt: null,
@@ -125,6 +127,10 @@
       'godTarget',
       'godPatterns',
       'godNumbers',
+      'mathPanel',
+      'mathTarget',
+      'mathModels',
+      'mathNumbers',
       'detailDialog',
       'dialogClose',
       'dialogBody',
@@ -1097,6 +1103,7 @@
     prediction.methods = batch?.methods || [];
     prediction.analysis = data?.analysis || prediction.analysis || null;
     prediction.godPrediction = data?.godPrediction || null;
+    prediction.mathPrediction = data?.mathPrediction || null;
     prediction.analysisLimit = batch?.analysisLimit || state.analysisLimit;
     prediction.currentBatch = batch;
   }
@@ -1112,6 +1119,7 @@
       renderPredictionAnalysis();
       renderPredictHistory();
       renderGodPanel();
+      renderMathPanel();
       return data;
     } catch (error) {
       if (!silent) showToast(error.message || '预测记录加载失败', 'error');
@@ -1328,6 +1336,51 @@
         </article>`;
       })
       .join('');
+  }
+
+  function renderMathPanel() {
+    if (!refs.mathPanel || !refs.mathModels || !refs.mathNumbers) return;
+    const math = state.prediction.mathPrediction;
+    if (!math) {
+      refs.mathModels.innerHTML = '<div class="history-empty-note">数学模型分析暂不可用，稍后刷新重试。</div>';
+      refs.mathNumbers.innerHTML = '';
+      return;
+    }
+    const pct = (value) => `${(Number(value || 0) * 100).toFixed(1)}%`;
+    if (refs.mathTarget) {
+      refs.mathTarget.textContent = math.targetIssue ? `第 ${math.targetIssue} 期` : '下期';
+    }
+    const rows = (math.models || [])
+      .map(
+        (model) => `<tr>
+          <td><b>${escapeHtml(model.label)}</b><div class="math-note">${escapeHtml(model.note || '')}</div></td>
+          <td>${pct(model.frontRate)}</td>
+          <td>${Number(model.frontLift || 0).toFixed(2)}×</td>
+          <td>${pct(model.frontWeight)}</td>
+          <td>${(model.frontPicks || []).map((n) => pad2(n)).join(' ')}</td>
+        </tr>`,
+      )
+      .join('');
+    refs.mathModels.innerHTML = `
+      <div class="god-meta">
+        样本 <b>${Number(math.sampleSize) || 0}</b> 期 · 滚动回测 <b>${Number(math.backtestRounds) || 0}</b> 轮 ·
+        前区随机基线 <b>${pct(math.models?.[0]?.baselineFront)}</b>
+      </div>
+      <div class="table-wrap">
+        <table class="history-table god-table math-table">
+          <thead><tr><th>数学模型</th><th>回测命中</th><th>提升</th><th>融合权重</th><th>模型推荐</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+    const pick = (math.numbers || [])[0];
+    refs.mathNumbers.innerHTML = pick
+      ? `<article class="god-pick">
+          <div class="god-pick-head"><span>第 7 组 · 模型融合</span><span>主导 ${escapeHtml(pick.leader || '—')}</span></div>
+          <div class="pred-row"><span>前区</span><div class="balls">${(pick.front || []).map((n) => ballHtml(pad2(n), 'red', 'sm')).join('')}</div></div>
+          <div class="pred-row"><span>后区</span><div class="balls">${(pick.back || []).map((n) => ballHtml(pad2(n), 'blue', 'sm')).join('')}</div></div>
+          <div class="god-rules"><span class="god-rule">融合 Top：${(pick.topFront || []).map((n) => pad2(n)).join(' ')} + ${(pick.topBack || []).map((n) => pad2(n)).join(' ')}</span></div>
+        </article>`
+      : '';
   }
 
   function renderPredictHistory() {

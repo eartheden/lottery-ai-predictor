@@ -15,7 +15,7 @@
   var LS_PRED = 'lottery.static.predictions.v1';
   var MAX_BATCHES = 60;
   var MAX_PICKS = 20;
-  var METHOD_KEYS = ['random', 'ai', 'cosmos', 'chaos', 'markov', 'god'];
+  var METHOD_KEYS = ['random', 'ai', 'cosmos', 'chaos', 'markov', 'god', 'math'];
 
   var DLT_TIERS = {
     '5+2': '一等奖',
@@ -242,6 +242,7 @@
       batches: store.batches,
       analysis: snapshot ? snapshot.analysis || null : null,
       godPrediction: snapshot ? snapshot.godPrediction || null : null,
+      mathPrediction: snapshot ? snapshot.mathPrediction || null : null,
       autoError: snapshot ? snapshot.autoError || null : null,
       storage: 'browser',
     };

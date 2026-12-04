@@ -3,14 +3,15 @@
  * 中奖分析 + 自动预测引擎（纯计算，浏览器与 Node 都可复用）
  *
  * 输入：已结算的历史预测批次 + 近期开奖记录
- * 输出：各策略的中奖分析、动态权重、下一期自动生成的 6 组号码
+ * 输出：各策略的中奖分析、动态权重、下一期自动生成的 7 组号码
  *
  * 设计要点：
- * 1. 每种策略固定 1 组，6 种策略正好 6 组；权重只用于展示与分析，不再决定配额；
+ * 1. 每种策略固定 1 组，7 种策略正好 7 组；权重只用于展示与分析，不再决定配额；
  * 2. 中奖分析只统计已结算批次，按时间衰减，命中率先平滑再和整体基线比较；
  * 3. 随机源由「目标期号 + 策略列表」决定，同一期号重复构建不会换号。
  */
 import { analyzeGod, godPickForIssue } from './god-engine.mjs';
+import { analyzeMath, mathPickForIssue } from './math-engine.mjs';
 
 export const METHODS = [
   { key: 'random', label: '随机灵感', short: '随机', color: 'blue' },
@@ -19,10 +20,11 @@ export const METHODS = [
   { key: 'chaos', label: '混沌动力学', short: '混沌', color: 'orange' },
   { key: 'markov', label: '马尔可夫链', short: '链式', color: 'green' },
   { key: 'god', label: '神之预测', short: '神算', color: 'gold' },
+  { key: 'math', label: '数学模型集成', short: '模型', color: 'indigo' },
 ];
 
 export const METHOD_KEYS = new Set(METHODS.map((item) => item.key));
-export const PICK_COUNT = 6;
+export const PICK_COUNT = 7;
 
 const METHOD_MAP = new Map(METHODS.map((item) => [item.key, item]));
 const MIN_WEIGHT = 0.08;
@@ -434,7 +436,7 @@ export function allocateByWeight(weights, count = PICK_COUNT) {
 }
 
 function candidateFor(method, context, random) {
-  const { draws, issueBase, salt, index, weight, god, targetIssue } = context;
+  const { draws, issueBase, salt, index, weight, god, math, targetIssue } = context;
   const last = frontBack(draws);
   let front = [];
   let back = [];
@@ -463,6 +465,20 @@ function candidateFor(method, context, random) {
         ? `通过检验的 ${rules.length} 条形态规律约束（${labels}）`
         : '暂无通过统计检验的形态规律，按热度/遗漏/转移/邻号势能采样',
       rules,
+    };
+  }
+
+  if (method === 'math') {
+    if (!math) {
+      front = sampleUniform(random, 1, 35, 5);
+      back = sampleUniform(random, 1, 12, 2);
+      return { front, back, extra: '历史样本不足，数学模型退化为随机采样' };
+    }
+    const group = mathPickForIssue(math, targetIssue || String(issueBase + 1));
+    return {
+      front: group.front,
+      back: group.back,
+      extra: `五模型融合推测 · 主导 ${group.leader || '—'}`,
     };
   }
 
@@ -570,7 +586,7 @@ export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssu
   const salt = (hashString(fingerprint) % 9000) + 1;
   const allocation = METHODS.map((item) => ({ key: item.key, count: 1 }));
 
-  // 神之预测只做一次 600 期规律挖掘，6 组采样复用同一份分析结果
+  // 神之预测与数学模型各做一次长历史分析，7 组采样复用同一份结果
   let god = null;
   if (allocation.some((slot) => slot.key === 'god')) {
     try {
@@ -578,6 +594,14 @@ export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssu
       god = analyzeGod(godDraws?.length ? godDraws : draws, { now });
     } catch (error) {
       console.warn('[god] 规律挖掘失败，退化为随机采样:', error.message);
+    }
+  }
+  let math = null;
+  if (allocation.some((slot) => slot.key === 'math')) {
+    try {
+      math = analyzeMath(godDraws?.length ? godDraws : draws);
+    } catch (error) {
+      console.warn('[math] 模型分析失败，退化为随机采样:', error.message);
     }
   }
 
@@ -590,7 +614,7 @@ export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssu
       let attempts = 0;
       const keyOf = (item) => `${item.front.join(',')}-${item.back.join(',')}`;
       while (attempts < 80) {
-        candidate = candidateFor(slot.key, { draws, issueBase, salt, index, god, targetIssue }, random);
+        candidate = candidateFor(slot.key, { draws, issueBase, salt, index, god, math, targetIssue }, random);
         if (!seen.has(keyOf(candidate))) break;
         attempts += 1;
         index += 1;

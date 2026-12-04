@@ -75,6 +75,7 @@ const METHOD_LABELS = {
   chaos: '混沌动力学',
   markov: '马尔可夫链',
   god: '神之预测',
+  math: '数学模型集成',
   birthday: '生日 + 今日时间',
   random: '随机灵感',
   history: '历史热度（已下线）',

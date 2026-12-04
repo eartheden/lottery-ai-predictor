@@ -311,12 +311,12 @@
           <aside class="panel predict-controls">
             <div class="control-block">
               <div class="control-label"><span>自动生成</span><em>开奖后触发</em></div>
-              <p class="auto-note">每期开奖结果入库后，系统自动生成下一期 6 组号码——6 种策略各 1 组。中奖分析仍统计各策略表现并展示权重，供人工参考，不再影响组数分配。</p>
+              <p class="auto-note">每期开奖结果入库后，系统自动生成下一期 7 组号码——7 种策略各 1 组。中奖分析仍统计各策略表现并展示权重，供人工参考，不再影响组数分配。</p>
             </div>
             <div class="control-block">
               <div class="control-label"><span>策略池</span><em>生日预测已移除</em></div>
               <div class="auto-method-list">
-                <span>随机灵感</span><span>AI 多维集成</span><span>宇宙常量</span><span>混沌动力学</span><span>马尔可夫链</span><span>神之预测</span>
+                <span>随机灵感</span><span>AI 多维集成</span><span>宇宙常量</span><span>混沌动力学</span><span>马尔可夫链</span><span>神之预测</span><span>数学模型集成</span>
               </div>
             </div>
             <p class="predict-disclaimer">
@@ -359,6 +359,18 @@
           </div>
         </div>
 
+        <div class="panel predict-god predict-math" id="mathPanel">
+          <div class="explainer-head">
+            <div><div class="section-kicker">MATH ENGINE</div><h3>数学模型集成 · 第七组</h3></div>
+            <span>目标 <b id="mathTarget">—</b> · 五模型融合 · 滚动回测</span>
+          </div>
+          <p class="god-intro">五种数学模型各自从历史开奖给号码打分，用滚动回测决定融合权重，再按融合分数推测一组号码。模型只刻画历史统计特征，不代表未来可预测。</p>
+          <div class="god-body">
+            <div class="god-patterns" id="mathModels"></div>
+            <div class="god-numbers" id="mathNumbers"></div>
+          </div>
+        </div>
+
         <div class="panel predict-analysis">
           <div class="explainer-head">
             <div><div class="section-kicker">WIN ANALYSIS</div><h3>策略中奖分析</h3></div>
@@ -381,8 +393,8 @@
 
         <div class="panel predict-explainer">
           <div class="explainer-head">
-            <div><div class="section-kicker">HOW IT WORKS</div><h3>六种预测思路</h3></div>
-            <span>6 种策略各 1 组 · 权重仅供分析</span>
+            <div><div class="section-kicker">HOW IT WORKS</div><h3>七种预测思路</h3></div>
+            <span>7 种策略各 1 组 · 权重仅供分析</span>
           </div>
           <div class="explainer-grid">
             <div><b>随机灵感</b><p>期号种子驱动的均匀随机对照组合，避免完全被历史数据束缚，也作为其它策略的基线参照。</p></div>
@@ -391,6 +403,7 @@
             <div><b>混沌动力学</b><p>用 logistic 映射（r≈3.9，混沌区）迭代 720 步，初值由上一期开奖号码与期号耦合生成，轨迹落桶频率作为号码权重——初值差之毫厘，轨迹谬以千里。</p></div>
             <div><b>马尔可夫链</b><p>统计相邻两期的号码转移频率，构建「上期开 n → 下期现 m」的转移矩阵，从最近一期号码出发按转移概率采样。</p></div>
             <div><b>神之预测</b><p>从近 600 期里计算和值、奇偶、大小、012 路、五区、连号、跨度、质数、AC 值共 9 类形态；每条形态都用「前段定形态、后段验命中」的留出回测筛选，命中率还要过二项检验与 Bonferroni 校正才参与反推号码，再叠加热度、遗漏回补、转移与邻号势能采样。当前样本下若无规律通过，会明确显示「通过检验 0 条」，号码退化为势能采样。</p></div>
+            <div><b>数学模型集成</b><p>自建五种数学模型：时变泊松过程、贝叶斯收缩、Holt 双指数平滑、二阶马尔可夫共现转移、遗漏风险率。每个模型单独滚动回测，命中率换成融合权重，再从融合高分区推测第七组号码。模型只刻画历史统计特征，不代表未来可预测。</p></div>
           </div>
         </div>
       </section>

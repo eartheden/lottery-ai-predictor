@@ -4115,6 +4115,7 @@ svg {
 .prediction-card.method-violet { --accent: #c084fc; }
 .prediction-card.method-orange { --accent: #fb923c; }
 .prediction-card.method-green { --accent: #4ade80; }
+.prediction-card.method-indigo { --accent: #8f9bff; }
 
 .pred-top {
   display: flex;
@@ -4163,6 +4164,12 @@ svg {
   border-color: rgba(192, 132, 252, 0.24);
   color: #dcb0ff;
   background: rgba(192, 132, 252, 0.07);
+}
+
+.pred-tag.tag-indigo {
+  border-color: rgba(143, 155, 255, 0.24);
+  color: #b9c2ff;
+  background: rgba(143, 155, 255, 0.07);
 }
 
 .pred-tag.tag-orange {
@@ -4335,7 +4342,8 @@ svg {
   background: var(--green);
 }
 
-.weight-bar.method-violet i {
+.weight-bar.method-violet i,
+.weight-bar.method-indigo i {
   background: var(--purple);
 }
 
@@ -5738,4 +5746,30 @@ a:focus-visible,
   .god-pick {
     animation: none;
   }
+}
+
+/* ===== 数学模型集成：五模型融合第七组 ===== */
+.predict-math {
+  border-color: rgba(143, 155, 255, 0.18);
+  background:
+    radial-gradient(900px 240px at 12% -20%, rgba(143, 155, 255, 0.08), transparent 68%),
+    var(--surface);
+}
+
+.math-table td:first-child {
+  text-align: left;
+  white-space: normal;
+}
+
+.math-note {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.math-table td:nth-child(5) {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
 }

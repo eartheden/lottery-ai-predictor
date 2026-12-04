@@ -10,6 +10,7 @@ import {
   needsAutoBatch,
 } from './scripts/predict-engine.mjs';
 import { buildGodPrediction } from './scripts/god-engine.mjs';
+import { buildMathPrediction } from './scripts/math-engine.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -676,6 +677,19 @@ async function getPredictionState() {
     console.error('[god] 规律分析失败:', error.message);
   }
 
+  // 数学模型集成：与神之预测共用同一份 600 期历史，独立输出模型回测与推测号码
+  let mathPrediction = null;
+  try {
+    if (godDraws.length >= 40) {
+      mathPrediction = buildMathPrediction(godDraws, {
+        targetIssue: nextIssue,
+        targetDrawAt: latest?.next?.drawAt || null,
+      });
+    }
+  } catch (error) {
+    console.error('[math] 模型分析失败:', error.message);
+  }
+
   // 开奖结算后下一期没有待开奖批次时，自动生成一批：
   // 生成依据是已结算批次的中奖分析，而不是用户手动勾选策略。
   let autoError = null;
@@ -720,6 +734,7 @@ async function getPredictionState() {
     batches: store.batches,
     analysis,
     godPrediction,
+    mathPrediction,
     autoError,
   };
 }
