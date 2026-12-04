@@ -11,6 +11,7 @@
  * 3. 权重设下限，保证任何策略都不会被完全锁死；
  * 4. 随机源由「目标期号 + 权重指纹」决定，同一批输入重复构建不会换号。
  */
+import { analyzeGod, godPickForIssue } from './god-engine.mjs';
 
 export const METHODS = [
   { key: 'random', label: '随机灵感', short: '随机', color: 'blue' },
@@ -18,6 +19,7 @@ export const METHODS = [
   { key: 'cosmos', label: '宇宙通识常量', short: '宇宙', color: 'violet' },
   { key: 'chaos', label: '混沌动力学', short: '混沌', color: 'orange' },
   { key: 'markov', label: '马尔可夫链', short: '链式', color: 'green' },
+  { key: 'god', label: '神之预测', short: '神算', color: 'gold' },
 ];
 
 export const METHOD_KEYS = new Set(METHODS.map((item) => item.key));
@@ -430,11 +432,35 @@ export function allocateByWeight(weights, count = PICK_COUNT) {
 }
 
 function candidateFor(method, context, random) {
-  const { draws, issueBase, salt, index, weight } = context;
+  const { draws, issueBase, salt, index, weight, god, targetIssue } = context;
   const last = frontBack(draws);
   let front = [];
   let back = [];
   let extra = '';
+  let rules = null;
+
+  if (method === 'god') {
+    if (!god) {
+      front = sampleUniform(random, 1, 35, 5);
+      back = sampleUniform(random, 1, 12, 2);
+      return { front, back, extra: '历史样本不足，神之预测退化为随机采样', rules: [] };
+    }
+    const group = godPickForIssue(god, targetIssue || String(issueBase + 1), index);
+    rules = group.satisfied.map((item) => ({
+      label: item.label,
+      value: item.dominant,
+      rate: item.test.rate,
+      baseline: item.test.baseline,
+      lift: item.test.lift,
+    }));
+    const labels = rules.map((item) => `${item.label}=${item.value}`).join(' / ');
+    return {
+      front: group.front,
+      back: group.back,
+      extra: `回测筛出的 ${rules.length} 条形态规律约束（${labels || '无'}）`,
+      rules,
+    };
+  }
 
   if (method === 'random') {
     for (let attempt = 0; attempt < 60; attempt += 1) {
@@ -539,6 +565,16 @@ export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssu
   const salt = (hashString(fingerprint) % 9000) + 1;
   const allocation = allocateByWeight(weights);
 
+  // 神之预测只做一次 260 期规律挖掘，5 组采样复用同一份分析结果
+  let god = null;
+  if (allocation.some((slot) => slot.key === 'god')) {
+    try {
+      god = analyzeGod(draws, { now });
+    } catch (error) {
+      console.warn('[god] 规律挖掘失败，退化为随机采样:', error.message);
+    }
+  }
+
   const results = [];
   const seen = new Set();
   let index = 0;
@@ -549,7 +585,7 @@ export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssu
       let attempts = 0;
       const keyOf = (item) => `${item.front.join(',')}-${item.back.join(',')}`;
       while (attempts < 80) {
-        candidate = candidateFor(slot.key, { draws, issueBase, salt, index, weight }, random);
+        candidate = candidateFor(slot.key, { draws, issueBase, salt, index, weight, god, targetIssue }, random);
         if (!seen.has(keyOf(candidate))) break;
         attempts += 1;
         index += 1;
@@ -575,6 +611,7 @@ export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssu
         method: slot.key,
         reason: `动态权重 ${(weight * 100).toFixed(1)}% · ${candidate.extra}`,
         features: computeFeatures(candidate.front, candidate.back),
+        ...(candidate.rules ? { rules: candidate.rules } : {}),
       });
       index += 1;
     }

@@ -26,6 +26,7 @@
     cosmos: { label: '宇宙通识常量', short: '宇宙', color: 'violet' },
     chaos: { label: '混沌动力学', short: '混沌', color: 'orange' },
     markov: { label: '马尔可夫链', short: '链式', color: 'green' },
+    god: { label: '神之预测', short: '神算', color: 'gold' },
     // 已下线策略：仅用于历史批次回显，新生成不再可选
     birthday: { label: '生日 + 今日时间（已下线）', short: '生日', color: 'purple', retired: true },
     history: { label: '历史热度（已下线）', short: '热度', color: 'red', retired: true },
@@ -62,6 +63,7 @@
       analysisLimit: 50,
       activeBatch: null,
       batches: [],
+      godPrediction: null,
       latestIssue: null,
       nextIssue: null,
       nextDrawAt: null,
@@ -119,6 +121,10 @@
       'predictStatus',
       'predictResults',
       'predictHistory',
+      'godPanel',
+      'godTarget',
+      'godPatterns',
+      'godNumbers',
       'detailDialog',
       'dialogClose',
       'dialogBody',
@@ -1090,6 +1096,7 @@
     prediction.generatedAt = batch?.createdAt ? new Date(batch.createdAt) : null;
     prediction.methods = batch?.methods || [];
     prediction.analysis = data?.analysis || prediction.analysis || null;
+    prediction.godPrediction = data?.godPrediction || null;
     prediction.analysisLimit = batch?.analysisLimit || state.analysisLimit;
     prediction.currentBatch = batch;
   }
@@ -1104,6 +1111,7 @@
       renderPredictions();
       renderPredictionAnalysis();
       renderPredictHistory();
+      renderGodPanel();
       return data;
     } catch (error) {
       if (!silent) showToast(error.message || '预测记录加载失败', 'error');
@@ -1249,6 +1257,67 @@
           ${resultLine}
           <p class="pred-reason">${escapeHtml(result.reason || '')}</p>
           <button class="text-btn" type="button" data-copy-index="${index}">复制这组</button>
+        </article>`;
+      })
+      .join('');
+  }
+
+  function renderGodPanel() {
+    if (!refs.godPanel || !refs.godPatterns || !refs.godNumbers) return;
+    const god = state.prediction.godPrediction;
+    if (!god) {
+      refs.godPatterns.innerHTML = '<div class="history-empty-note">规律分析暂不可用，稍后刷新重试。</div>';
+      refs.godNumbers.innerHTML = '';
+      return;
+    }
+    const pct = (value) => `${(Number(value || 0) * 100).toFixed(1)}%`;
+    if (refs.godTarget) {
+      refs.godTarget.textContent = god.targetIssue ? `第 ${god.targetIssue} 期` : '下期';
+    }
+    const rows = (god.patterns || [])
+      .map((item) => {
+        const valid = item.valid && item.dominant;
+        return `<tr class="${valid ? 'is-valid' : ''}">
+          <td><b>${escapeHtml(item.label)}</b></td>
+          <td>${escapeHtml(String(item.dominant ?? '—'))}</td>
+          <td>${pct(item.rate)}</td>
+          <td>${pct(item.baseline)}</td>
+          <td>${item.lift ? `${Number(item.lift).toFixed(2)}×` : '—'}</td>
+          <td>${valid ? '<span class="pill is-win">采用</span>' : '<span class="pill is-lose">弃用</span>'}</td>
+        </tr>`;
+      })
+      .join('');
+    refs.godPatterns.innerHTML = `
+      <div class="god-meta">
+        样本 <b>${Number(god.sampleSize) || 0}</b> 期 · 留出回测 <b>${Number(god.backtestSize) || 0}</b> 期 ·
+        通过检验 <b>${(god.effective || []).length}</b> 条
+      </div>
+      <div class="table-wrap">
+        <table class="history-table god-table">
+          <thead><tr><th>形态维度</th><th>当前形态</th><th>回测命中率</th><th>随机基线</th><th>提升</th><th>结论</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+    refs.godNumbers.innerHTML = (god.numbers || [])
+      .map((pick, index) => {
+        const frontHtml = (pick.front || [])
+          .map((n) => ballHtml(pad2(n), 'red', 'sm'))
+          .join('');
+        const backHtml = (pick.back || [])
+          .map((n) => ballHtml(pad2(n), 'blue', 'sm'))
+          .join('');
+        const rules = (pick.rules || [])
+          .map(
+            (rule) =>
+              `<span class="god-rule">${escapeHtml(rule.label)} ${escapeHtml(String(rule.value))}` +
+              ` · ${pct(rule.rate)} / ${pct(rule.baseline)}</span>`,
+          )
+          .join('');
+        return `<article class="god-pick" style="--i:${index}">
+          <div class="god-pick-head"><span>第 ${index + 1} 组</span><span>和值 ${pick.features?.sum ?? '—'} · 跨度 ${pick.features?.span ?? '—'}</span></div>
+          <div class="pred-row"><span>前区</span><div class="balls">${frontHtml}</div></div>
+          <div class="pred-row"><span>后区</span><div class="balls">${backHtml}</div></div>
+          <div class="god-rules">${rules || '<span class="god-rule">本组未命中有效形态约束</span>'}</div>
         </article>`;
       })
       .join('');

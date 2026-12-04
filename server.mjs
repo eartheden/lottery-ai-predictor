@@ -9,6 +9,7 @@ import {
   generatePredictionBatch,
   needsAutoBatch,
 } from './scripts/predict-engine.mjs';
+import { buildGodPrediction } from './scripts/god-engine.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -658,6 +659,22 @@ async function getPredictionState() {
   const nextIssue = latest ? computeNextIssue(latest.issue, latest.next?.drawAt) : null;
   const analysis = buildWinAnalysis(store.batches);
 
+  // 神之预测独立于自动批次：页面随时可看，规律由当前历史现算，不写库、不改已有批次
+  let godPrediction = null;
+  try {
+    // 规律挖掘要 260 期样本 + 留出回测，比自动批次用的 100 期更长
+    const history = await getHistory(1, 300);
+    const draws = Array.isArray(history?.draws) ? history.draws : [];
+    if (draws.length >= 40) {
+      godPrediction = buildGodPrediction(draws, {
+        targetIssue: nextIssue,
+        targetDrawAt: latest?.next?.drawAt || null,
+      });
+    }
+  } catch (error) {
+    console.error('[god] 规律分析失败:', error.message);
+  }
+
   // 开奖结算后下一期没有待开奖批次时，自动生成一批：
   // 生成依据是已结算批次的中奖分析，而不是用户手动勾选策略。
   let autoError = null;
@@ -700,6 +717,7 @@ async function getPredictionState() {
     activeBatch: active || null,
     batches: store.batches,
     analysis,
+    godPrediction,
     autoError,
   };
 }
