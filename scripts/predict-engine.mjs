@@ -457,7 +457,9 @@ function candidateFor(method, context, random) {
     return {
       front: group.front,
       back: group.back,
-      extra: `回测筛出的 ${rules.length} 条形态规律约束（${labels || '无'}）`,
+      extra: rules.length
+        ? `通过检验的 ${rules.length} 条形态规律约束（${labels}）`
+        : '暂无通过统计检验的形态规律，按热度/遗漏/转移/邻号势能采样',
       rules,
     };
   }
@@ -552,7 +554,7 @@ function candidateFor(method, context, random) {
  * 生成下一期自动预测批次。
  * 同一期号 + 同一份权重会得到完全相同的号码，避免重复刷新时"换号"。
  */
-export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssue, targetDrawAt, now = new Date() }) {
+export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssue, targetDrawAt, godDraws, now = new Date() }) {
   if (!Array.isArray(draws) || !draws.length) throw new Error('缺少开奖历史，无法生成预测');
   if (!/^\d{5,7}$/.test(String(baseIssue)) || !/^\d{5,7}$/.test(String(targetIssue))) {
     throw new Error('期号格式不正确');
@@ -569,7 +571,8 @@ export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssu
   let god = null;
   if (allocation.some((slot) => slot.key === 'god')) {
     try {
-      god = analyzeGod(draws, { now });
+      // 规律挖掘独立用长历史；其他策略仍按原有 100 期窗口
+      god = analyzeGod(godDraws?.length ? godDraws : draws, { now });
     } catch (error) {
       console.warn('[god] 规律挖掘失败，退化为随机采样:', error.message);
     }

@@ -661,12 +661,13 @@ async function getPredictionState() {
 
   // 神之预测独立于自动批次：页面随时可看，规律由当前历史现算，不写库、不改已有批次
   let godPrediction = null;
+  let godDraws = [];
   try {
-    // 规律挖掘要 260 期样本 + 留出回测，比自动批次用的 100 期更长
-    const history = await getHistory(1, 300);
-    const draws = Array.isArray(history?.draws) ? history.draws : [];
-    if (draws.length >= 40) {
-      godPrediction = buildGodPrediction(draws, {
+    // 规律挖掘要 600 期样本 + 240 期留出回测，比自动批次用的 100 期更长
+    const history = await getHistory(1, 600);
+    godDraws = Array.isArray(history?.draws) ? history.draws : [];
+    if (godDraws.length >= 40) {
+      godPrediction = buildGodPrediction(godDraws, {
         targetIssue: nextIssue,
         targetDrawAt: latest?.next?.drawAt || null,
       });
@@ -689,6 +690,7 @@ async function getPredictionState() {
           baseIssue: latest.issue,
           targetIssue: nextIssue,
           targetDrawAt: latest.next?.drawAt || null,
+          godDraws,
         });
         const batch = await createPredictionBatch({ ...generated, auto: true });
         notifyPredictionBatch(batch);

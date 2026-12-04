@@ -7,7 +7,9 @@
  * 2. Gua.py：训练 / 验证分离 + 统计检验，避免把历史偶然当规律。
  *
  * 本模块用「滚动众数 + 留出回测」做筛选：只用 t 期之前的数据定形态，去预测第 t 期；
- * 命中率必须显著高于全局众数基线才认作有效规律。所以这里没有玄学常量，规律全部由数据算出。
+ * 命中率还须通过单尾二项检验 + Bonferroni 校正（9 个维度）才认作有效。
+ * 只比 lift 不做检验会在噪声里挑出「规律」——review 实测 260 期口径下挑出的 2 条，
+ * 校正后 p 值为 0.41 / 1.00，且其中 1 条在最近 60 期命中率为 0。所以检验是必须的。
  *
  * 彩票开奖是独立随机事件，回测有效不等于未来可预测。所有输出仅供娱乐参考。
  */
@@ -15,11 +17,16 @@
 const FRONT_RANGE = 35;
 const BACK_RANGE = 12;
 const PRIME_SET = new Set([2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31]);
-const BACKTEST_SIZE = 120;
+const HISTORY_SIZE = 600;
+const BACKTEST_SIZE = 240;
 const TRAIN_WINDOW = 100;
 const MIN_BASELINE = 0.08;
 const MIN_LIFT = 1.05;
 const MAX_CONSTRAINTS = 4;
+// 显著性阈值。9 个形态维度同时检验，必须做 Bonferroni 校正，
+// 否则在噪声里挑最高 lift 必然能挑出「有效规律」（ review 实测确认过）。
+const ALPHA = 0.05;
+const TEST_COUNT = 9;
 
 /* ------------------------------------------------------------------ 工具 */
 
@@ -45,6 +52,19 @@ function mulberry32(seed) {
 
 function pad2(value) {
   return String(value).padStart(2, '0');
+}
+
+const LOG_FACT = [0];
+for (let i = 1; i <= HISTORY_SIZE; i += 1) LOG_FACT[i] = LOG_FACT[i - 1] + Math.log(i);
+
+/** 单尾二项检验：命中 k 次是否显著高于随机概率 p */
+export function binomialTail(k, n, p) {
+  if (!(n > 0) || !(p > 0) || !(p < 1) || k < 0) return 1;
+  let sum = 0;
+  for (let i = k; i <= n; i += 1) {
+    sum += Math.exp(LOG_FACT[n] - LOG_FACT[i] - LOG_FACT[n - i] + i * Math.log(p) + (n - i) * Math.log(1 - p));
+  }
+  return Math.min(1, sum);
 }
 
 function ballsOf(draw, groupIndex) {
@@ -119,15 +139,16 @@ function modeOf(values) {
 
 /**
  * 留出回测：按时间从老到新，每次只用之前的 TRAIN_WINDOW 期定众数，预测当期。
- * baseline = 全样本众数的占比；lift > 1.05 且样本足够才认作规律。
+ * baseline 只取回测开始之前的数据，避免把验证段混进随机基线；
+ * 命中率还要过二项检验 + Bonferroni 校正才算有效，否则 9 个维度里挑最高 lift 必然挑出噪声。
  */
 function backtestPattern(rows, fn) {
   const values = rows.map((row) => fn(row.shape));
-  const global = modeOf(values);
-  const baseline = global ? global.count / rows.length : 0;
-  // 样本不足 100 期时按比例缩短训练窗口，保证留出足够的回测期数
   const trainWindow = Math.min(TRAIN_WINDOW, Math.max(30, Math.floor(rows.length * 0.6)));
   const start = Math.max(trainWindow, rows.length - BACKTEST_SIZE);
+  const reference = values.slice(0, start);
+  const global = modeOf(reference);
+  const baseline = global && reference.length ? global.count / reference.length : 0;
   let hits = 0;
   let total = 0;
   for (let i = start; i < rows.length; i += 1) {
@@ -138,13 +159,19 @@ function backtestPattern(rows, fn) {
     total += 1;
   }
   const rate = total ? hits / total : 0;
+  const pValue = binomialTail(hits, total, baseline);
+  const correctedAlpha = ALPHA / TEST_COUNT;
+  const significant = pValue < correctedAlpha;
   return {
     hits,
     total,
     rate: Number(rate.toFixed(4)),
     baseline: Number(baseline.toFixed(4)),
     lift: baseline ? Number((rate / baseline).toFixed(3)) : 0,
-    valid: total >= 20 && baseline >= MIN_BASELINE && rate > baseline * MIN_LIFT,
+    pValue: Number(pValue.toExponential(3)),
+    correctedAlpha: Number(correctedAlpha.toFixed(5)),
+    significant,
+    valid: total >= 20 && baseline >= MIN_BASELINE && rate > baseline * MIN_LIFT && significant,
   };
 }
 
@@ -236,7 +263,7 @@ function weightedPick(scores, count, random) {
 export function analyzeGod(draws, options = {}) {
   const usable = (Array.isArray(draws) ? draws : [])
     .filter((draw) => ballsOf(draw, 0).length === 5)
-    .slice(0, 260);
+    .slice(0, HISTORY_SIZE);
   if (usable.length < 40) throw new Error('历史开奖不足 40 期，无法挖掘规律');
 
   // 回测按时间从老到新，避免用未来数据定形态
@@ -251,13 +278,15 @@ export function analyzeGod(draws, options = {}) {
 
   const patterns = PATTERN_DEFS.map((def) => {
     const test = backtestPattern(rows, def.fn);
-    const recent = modeOf(rows.slice(-30).map((row) => def.fn(row.shape)));
+    // 与回测最后一步完全同窗口：最近 TRAIN_WINDOW 期、不含待预测当期，
+    // 避免「回测验证 100 期窗口、实盘却用 30 期众数」的方法不一致。
+    const recent = modeOf(rows.slice(-TRAIN_WINDOW - 1, -1).map((row) => def.fn(row.shape)));
     return {
       key: def.key,
       label: def.label,
       fn: def.fn,
-      // 回测验证的是「滚动众数」这套方法，所以反推时用最近的众数当作当前形态
-      dominant: test.baseline >= MIN_BASELINE ? recent?.value || null : null,
+      // 当前形态始终展示；是否用来约束号码由 effective（严格检验后）决定
+      dominant: recent?.value || null,
       recent: recent?.value || null,
       current: def.fn(rows[rows.length - 1].shape),
       test,
@@ -272,7 +301,7 @@ export function analyzeGod(draws, options = {}) {
 
   return {
     sampleSize: rows.length,
-    backtestSize: BACKTEST_SIZE,
+    backtestSize: patterns[0]?.test.total || 0,
     patterns,
     effective,
     frontScores: scoresFor(usable, FRONT_RANGE, true),
@@ -331,6 +360,9 @@ export function toPublicGodPrediction(analysis, groups, options = {}) {
       rate: item.test.rate,
       baseline: item.test.baseline,
       lift: item.test.lift,
+      pValue: item.test.pValue,
+      correctedAlpha: item.test.correctedAlpha,
+      significant: item.test.significant,
       valid: item.test.valid,
     })),
     effective: analysis.effective.map((item) => ({
@@ -357,7 +389,7 @@ export function toPublicGodPrediction(analysis, groups, options = {}) {
       },
       rules: group.satisfied.map((item) => summaryOf(item, group.shape)),
     })),
-    note: '形态规律经留出回测筛选，回测有效不代表未来可预测；仅供娱乐参考。',
+    note: '形态规律必须通过留出回测、二项检验与 Bonferroni 多重比较校正；当前样本下若无规律通过，说明历史形态不足以支持外推，号码退化为势能采样。彩票是独立随机事件，仅供娱乐参考。',
   };
 }
 
@@ -385,7 +417,7 @@ export function godPickForIssue(analysis, targetIssue, index) {
 }
 
 export const GOD_DESCRIPTION =
-  '从近 260 期历史挖掘和值、奇偶、大小、012 路、五区、连号、跨度、质数、AC 值 9 类形态；' +
-  '每次只用当期之前的数据定形态做留出回测，命中率显著高于基线的规律才参与反推号码。';
+  '从近 600 期历史挖掘和值、奇偶、大小、012 路、五区、连号、跨度、质数、AC 值 9 类形态；' +
+  '每次只用当期之前的数据定形态做留出回测，命中率还要通过二项检验与 Bonferroni 校正才会参与反推号码。';
 
 export { pad2 };

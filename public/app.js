@@ -1277,24 +1277,31 @@
     const rows = (god.patterns || [])
       .map((item) => {
         const valid = item.valid && item.dominant;
+        const pText =
+          item.pValue == null
+            ? '—'
+            : Number(item.pValue) < 0.001
+              ? '<0.001'
+              : Number(item.pValue).toFixed(3);
         return `<tr class="${valid ? 'is-valid' : ''}">
           <td><b>${escapeHtml(item.label)}</b></td>
           <td>${escapeHtml(String(item.dominant ?? '—'))}</td>
           <td>${pct(item.rate)}</td>
           <td>${pct(item.baseline)}</td>
           <td>${item.lift ? `${Number(item.lift).toFixed(2)}×` : '—'}</td>
-          <td>${valid ? '<span class="pill is-win">采用</span>' : '<span class="pill is-lose">弃用</span>'}</td>
+          <td>${pText}</td>
+          <td>${valid ? '<span class="pill is-win">通过</span>' : '<span class="pill is-lose">未通过</span>'}</td>
         </tr>`;
       })
       .join('');
     refs.godPatterns.innerHTML = `
       <div class="god-meta">
         样本 <b>${Number(god.sampleSize) || 0}</b> 期 · 留出回测 <b>${Number(god.backtestSize) || 0}</b> 期 ·
-        通过检验 <b>${(god.effective || []).length}</b> 条
+        通过检验 <b>${(god.effective || []).length}</b> 条${god.patterns?.[0]?.correctedAlpha ? ` · 显著性阈值 <b>${god.patterns[0].correctedAlpha}</b>` : ''}
       </div>
       <div class="table-wrap">
         <table class="history-table god-table">
-          <thead><tr><th>形态维度</th><th>当前形态</th><th>回测命中率</th><th>随机基线</th><th>提升</th><th>结论</th></tr></thead>
+          <thead><tr><th>形态维度</th><th>当前形态</th><th>回测命中率</th><th>随机基线</th><th>提升</th><th>校正 p 值</th><th>结论</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>`;
@@ -1317,7 +1324,7 @@
           <div class="god-pick-head"><span>第 ${index + 1} 组</span><span>和值 ${pick.features?.sum ?? '—'} · 跨度 ${pick.features?.span ?? '—'}</span></div>
           <div class="pred-row"><span>前区</span><div class="balls">${frontHtml}</div></div>
           <div class="pred-row"><span>后区</span><div class="balls">${backHtml}</div></div>
-          <div class="god-rules">${rules || '<span class="god-rule">本组未命中有效形态约束</span>'}</div>
+          <div class="god-rules">${rules || '<span class="god-rule">暂无经检验有效的规律，本组按势能采样</span>'}</div>
         </article>`;
       })
       .join('');
