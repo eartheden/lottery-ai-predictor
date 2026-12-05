@@ -8,7 +8,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { sendSafe } = require('./agentmail');
+const { sendSafe, getAccessToken } = require('./agentmail');
 
 const APP_DIR = path.join(__dirname, 'app');
 const REPO = process.env.GITHUB_REPO || 'eartheden/lottery-ai-predictor';
@@ -128,16 +128,17 @@ async function sendCloudEmails(githubApi, workspace, result) {
   try {
     const messages = await buildMessages(workspace);
     result.emails = {};
+    const access = await getAccessToken(githubApi);
     // 1) 开奖结果
     if (messages.result?.html) {
-      result.emails.result = await sendSafe(githubApi, {
+      result.emails.result = await sendSafe(access, {
         subject: messages.result.title,
         html: messages.result.html,
       });
     }
     // 2) 下期预测（必须在开奖结果之后）
     if (messages.prediction?.html) {
-      result.emails.prediction = await sendSafe(githubApi, {
+      result.emails.prediction = await sendSafe(access, {
         subject: messages.prediction.title,
         html: messages.prediction.html,
       });
@@ -187,6 +188,16 @@ async function writeRunRecordSafe(bundle, result) {
 exports.main = async (event = {}) => {
   const startedAt = Date.now();
   try {
+    // 显式发信入口：验证/补发邮件，不改数据。
+    if (event.sendEmailNow === true) {
+      const workspace = await prepareWorkspace();
+      await runBuild(workspace);
+      const result = { code: 0, action: 'sendEmailNow' };
+      await sendCloudEmails(githubApi, workspace, result);
+      result.elapsedMs = Date.now() - startedAt;
+      return result;
+    }
+
     log('开始云端刷新');
     const workspace = await prepareWorkspace();
     await runBuild(workspace);

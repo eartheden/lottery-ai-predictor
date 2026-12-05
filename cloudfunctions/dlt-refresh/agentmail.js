@@ -173,10 +173,16 @@ async function sendMail(accessToken, { subject, html, to }) {
 
   const first = await httpsJson(API_HOST, pathname, { method: 'POST', headers, body: payload });
   if (first.status === 200) return { queued: true, confirmation: false };
-  if (first.status !== 428 || !first.data?.details?.confirmation_token) {
+  if (first.status !== 428) {
     throw new Error(`发信失败：HTTP ${first.status} ${first.text.slice(0, 200)}`);
   }
-  const confirmationToken = first.data.details.confirmation_token;
+  // 428 响应里带 confirmation_token；优先结构化解析，失败时从原文正则提取
+  const confirmationToken =
+    first.data?.details?.confirmation_token ||
+    (first.text.match(/"confirmation_token"\s*:\s*"([^"]+)"/) || [])[1];
+  if (!confirmationToken) {
+    throw new Error(`发信失败：428 响应缺少 confirmation_token：${first.text.slice(0, 200)}`);
+  }
   const second = await httpsJson(API_HOST, pathname, {
     method: 'POST',
     headers,
@@ -188,10 +194,9 @@ async function sendMail(accessToken, { subject, html, to }) {
   return { queued: !!second.data?.queued, confirmation: true };
 }
 
-/** 发一封邮件；返回 {sent, error}（不抛，避免影响主流程） */
-async function sendSafe(githubApi, message) {
+/** 发一封邮件（复用已取到的 access token）；返回 {sent, error}（不抛） */
+async function sendSafe(access, message) {
   try {
-    const access = await refreshAccessToken(githubApi);
     const r = await sendMail(access, message);
     log('已发出：', message.subject, r);
     return { sent: true, ...r };
@@ -201,4 +206,9 @@ async function sendSafe(githubApi, message) {
   }
 }
 
-module.exports = { sendSafe, encrypt, decrypt };
+/** 刷新一次令牌，供多封邮件共用 */
+async function getAccessToken(githubApi) {
+  return refreshAccessToken(githubApi);
+}
+
+module.exports = { sendSafe, getAccessToken, encrypt, decrypt };
