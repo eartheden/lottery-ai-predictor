@@ -89,6 +89,42 @@ function drawSignature(bundle) {
   return `${bundle?.latestIssue || ''}|${JSON.stringify(bundle?.draws?.[0] || null)}`;
 }
 
+// 每次运行留痕：验证 GitHub 写权限，也方便排查云端任务是否按时执行。
+async function writeRunRecord(bundle) {
+  const pathname = 'data/cloud-last-run.json';
+  const current = await githubApi(pathname);
+  const content = JSON.stringify(
+    {
+      lastRunAt: new Date().toISOString(),
+      issue: bundle.latestIssue,
+      draws: bundle.draws.length,
+      source: 'cloudbase-dlt-refresh',
+    },
+    null,
+    2,
+  );
+  await githubApi(pathname, {
+    method: 'PUT',
+    body: {
+      message: `chore: 云端刷新运行记录 ${bundle.latestIssue}`,
+      content: Buffer.from(content).toString('base64'),
+      branch: BRANCH,
+      sha: current.status === 200 ? current.data?.sha : undefined,
+    },
+  });
+}
+
+async function writeRunRecordSafe(bundle, result) {
+  try {
+    await writeRunRecord(bundle);
+    result.runRecord = true;
+  } catch (error) {
+    result.runRecord = false;
+    result.runRecordError = error.message;
+    log('运行记录写入失败：', error.message);
+  }
+}
+
 exports.main = async (event = {}) => {
   const startedAt = Date.now();
   try {
@@ -108,6 +144,7 @@ exports.main = async (event = {}) => {
       issue: bundle.latestIssue,
       draws: bundle.draws.length,
       pushed: false,
+      runRecord: false,
       dryRun: event.dryRun === true,
     };
 
@@ -126,6 +163,7 @@ exports.main = async (event = {}) => {
       if (drawSignature(previous) === drawSignature(bundle)) {
         log(`期号 ${bundle.latestIssue} 与线上一致，跳过提交`);
         result.message = '无新开奖';
+        await writeRunRecordSafe(bundle, result);
         result.elapsedMs = Date.now() - startedAt;
         return result;
       }
@@ -143,6 +181,7 @@ exports.main = async (event = {}) => {
     result.pushed = true;
     result.commit = pushed.data?.commit?.sha?.slice(0, 7) || null;
     result.message = '已推送到 GitHub';
+    await writeRunRecordSafe(bundle, result);
     result.elapsedMs = Date.now() - startedAt;
     log(`完成：${bundle.latestIssue} 期，提交 ${result.commit}`);
     return result;
