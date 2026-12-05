@@ -1,0 +1,7 @@
+{
+  "name": "dlt-refresh",
+  "version": "1.0.0",
+  "private": true,
+  "description": "大乐透开奖快照云端刷新任务",
+  "main": "index.js"
+}

@@ -1,0 +1,157 @@
+/**
+ * 云端开奖刷新任务：在 CloudBase（国内网络）抓取体彩官方接口，
+ * 生成静态快照后提交到 GitHub。定时器在 config.json 中配置。
+ *
+ * 安全约定：不返回 event/context/process.env；GITHUB_TOKEN 只用于服务端调用。
+ */
+const { spawn } = require('node:child_process');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+
+const APP_DIR = path.join(__dirname, 'app');
+const REPO = process.env.GITHUB_REPO || 'eartheden/lottery-ai-predictor';
+const BRANCH = process.env.GITHUB_BRANCH || 'main';
+
+function log(...parts) {
+  console.log('[dlt-refresh]', ...parts);
+}
+
+// 云函数代码目录只读，构建过程必须复制到 /tmp 再执行。
+async function prepareWorkspace() {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'dlt-refresh-'));
+  const workspace = path.join(base, 'app');
+  await fs.cp(APP_DIR, workspace, { recursive: true });
+  return workspace;
+}
+
+function runBuild(workspace) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(workspace, 'scripts', 'build-static.mjs')], {
+      cwd: workspace,
+      env: {
+        ...process.env,
+        USE_SNAPSHOT: '0',
+        SKIP_NOTIFY: '1',
+        HOST: '127.0.0.1',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString();
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString();
+    });
+    child.once('error', reject);
+    child.once('close', (code) => {
+      log(stdout.trim().split('\n').slice(-5).join(' | '));
+      if (code !== 0) {
+        reject(new Error(`构建失败，退出码 ${code}：${stderr.slice(-800)}`));
+        return;
+      }
+      resolve();
+    });
+  });
+}
+
+async function githubApi(pathname, options = {}) {
+  const token = process.env.GITHUB_TOKEN;
+  if (!token) throw new Error('缺少 GITHUB_TOKEN 环境变量');
+  const url = `https://api.github.com/repos/${REPO}/contents/${pathname}`;
+  const response = await fetch(url, {
+    method: options.method || 'GET',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'dlt-cloud-refresh',
+      'X-GitHub-Api-Version': '2022-11-28',
+      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: options.body ? JSON.stringify(options.body) : undefined,
+    signal: AbortSignal.timeout(30_000),
+  });
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+  if (!response.ok && response.status !== 404) {
+    throw new Error(`GitHub API ${response.status}：${data?.message || '请求失败'}`);
+  }
+  return { status: response.status, data };
+}
+
+function drawSignature(bundle) {
+  return `${bundle?.latestIssue || ''}|${JSON.stringify(bundle?.draws?.[0] || null)}`;
+}
+
+exports.main = async (event = {}) => {
+  const startedAt = Date.now();
+  try {
+    log('开始云端刷新');
+    const workspace = await prepareWorkspace();
+    await runBuild(workspace);
+
+    const bundle = JSON.parse(
+      await fs.readFile(path.join(workspace, 'data', 'offline.json'), 'utf8'),
+    );
+    if (!bundle?.latestIssue || !Array.isArray(bundle.draws)) {
+      throw new Error('生成的快照缺少期号或开奖列表');
+    }
+
+    const result = {
+      code: 0,
+      issue: bundle.latestIssue,
+      draws: bundle.draws.length,
+      pushed: false,
+      dryRun: event.dryRun === true,
+    };
+
+    if (event.dryRun === true) {
+      log('dryRun：跳过 GitHub 推送');
+      result.message = 'dryRun 校验通过';
+      result.elapsedMs = Date.now() - startedAt;
+      return result;
+    }
+
+    const current = await githubApi(`data/offline.json?ref=${BRANCH}`);
+    if (current.status === 200 && current.data?.content) {
+      const previous = JSON.parse(
+        Buffer.from(current.data.content, 'base64').toString('utf8'),
+      );
+      if (drawSignature(previous) === drawSignature(bundle)) {
+        log(`期号 ${bundle.latestIssue} 与线上一致，跳过提交`);
+        result.message = '无新开奖';
+        result.elapsedMs = Date.now() - startedAt;
+        return result;
+      }
+    }
+
+    const pushed = await githubApi('data/offline.json', {
+      method: 'PUT',
+      body: {
+        message: `data: 云端刷新开奖快照 ${bundle.latestIssue}`,
+        content: Buffer.from(JSON.stringify(bundle)).toString('base64'),
+        branch: BRANCH,
+        sha: current.status === 200 ? current.data?.sha : undefined,
+      },
+    });
+    result.pushed = true;
+    result.commit = pushed.data?.commit?.sha?.slice(0, 7) || null;
+    result.message = '已推送到 GitHub';
+    result.elapsedMs = Date.now() - startedAt;
+    log(`完成：${bundle.latestIssue} 期，提交 ${result.commit}`);
+    return result;
+  } catch (error) {
+    log('失败：', error.message);
+    return {
+      code: -1,
+      message: error.message,
+      elapsedMs: Date.now() - startedAt,
+    };
+  }
+};

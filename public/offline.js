@@ -12,6 +12,12 @@
  */
 (function () {
   var BUNDLE_URL = new URL('data/offline.json', document.baseURI).href;
+  // 云端静态站不重新部署也要拿到新数据：优先读 GitHub 上的快照（CDN/raw），
+  // 两者都不可用时再退回随站点一起发布的本地快照。
+  var REMOTE_BUNDLE_URLS = [
+    'https://cdn.jsdelivr.net/gh/eartheden/lottery-ai-predictor@main/data/offline.json',
+    'https://raw.githubusercontent.com/eartheden/lottery-ai-predictor/main/data/offline.json',
+  ];
   var LS_PRED = 'lottery.static.predictions.v1';
   var MAX_BATCHES = 60;
   var MAX_PICKS = 20;
@@ -40,10 +46,21 @@
 
   function loadBundle() {
     if (!bundlePromise) {
-      bundlePromise = fetch(BUNDLE_URL, { cache: 'no-store' }).then(function (res) {
-        if (!res.ok) throw new Error('静态数据快照缺失（' + res.status + '）');
-        return res.json();
-      });
+      bundlePromise = (async function () {
+        for (var i = 0; i < REMOTE_BUNDLE_URLS.length; i += 1) {
+          try {
+            var res = await fetch(REMOTE_BUNDLE_URLS[i], { cache: 'no-store' });
+            if (!res.ok) continue;
+            var remote = await res.json();
+            if (remote && remote.latestIssue && Array.isArray(remote.draws)) return remote;
+          } catch (error) {
+            // 换下一个源
+          }
+        }
+        var local = await fetch(BUNDLE_URL, { cache: 'no-store' });
+        if (!local.ok) throw new Error('静态数据快照缺失（' + local.status + '）');
+        return local.json();
+      })();
     }
     return bundlePromise;
   }

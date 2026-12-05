@@ -15,3 +15,6 @@ data/wecom-config.json
 
 # 邮件待发队列（由 AgentMail 投递后清空）
 data/outbox/
+
+# 云函数打包产物（由 scripts/pack-cloud-function.mjs 生成）
+cloudfunctions/dlt-refresh/app/
