@@ -123,8 +123,9 @@ function ballsOf(game) {
   return nums.length === 7 ? { front: nums.slice(0, 5), back: nums.slice(5) } : { front: [], back: [] };
 }
 
-function evaluatePredictions(issue, front, back) {
-  const store = readJson(PREDICTIONS);
+function evaluatePredictions(issue, front, back, snapshotBatches) {
+  // 云端无本地 predictions.json：优先用快照内联的 batches（build-static 已注入）。
+  const store = snapshotBatches ? { batches: snapshotBatches } : readJson(PREDICTIONS);
   const batches = Array.isArray(store?.batches) ? store.batches : [];
   const batch = batches.find((b) => String(b.targetIssue) === String(issue));
   if (!batch || !Array.isArray(batch.results) || !batch.results.length) return null;
@@ -241,7 +242,7 @@ function buildMessage(snapshot) {
   const first = prizes.find((p) => p.name === '一等奖');
   const second = prizes.find((p) => p.name === '二等奖');
   const next = beijing(game?.next?.drawAt || snapshot?.nextDrawAt);
-  const pred = evaluatePredictions(issue, front, back);
+  const pred = evaluatePredictions(issue, front, back, snapshot?.prediction?.batches);
 
   /* ---- 纯文本版 ---- */
   const t = [];
@@ -667,7 +668,13 @@ async function main() {
   fs.renameSync(tmp, STATE_FILE);
 }
 
-main().catch((error) => {
-  console.error(`通知发送失败：${error.message}`);
-  process.exit(1);
-});
+// 模块复用（云函数直接 import 模板函数，不走 CLI 投递）。
+// 仅当作为主程序运行时才执行 main()。
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error(`通知发送失败：${error.message}`);
+    process.exit(1);
+  });
+}
+
+export { buildMessage, buildPredictionMessage };

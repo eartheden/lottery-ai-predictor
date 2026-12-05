@@ -8,6 +8,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { sendSafe } = require('./agentmail');
 
 const APP_DIR = path.join(__dirname, 'app');
 const REPO = process.env.GITHUB_REPO || 'eartheden/lottery-ai-predictor';
@@ -87,6 +88,64 @@ async function githubApi(pathname, options = {}) {
 
 function drawSignature(bundle) {
   return `${bundle?.latestIssue || ''}|${JSON.stringify(bundle?.draws?.[0] || null)}`;
+}
+
+/** 用 notify.mjs 的模板函数生成两类邮件（子进程 import ESM，输出 JSON） */
+function buildMessages(workspace) {
+  return new Promise((resolve, reject) => {
+    const script = `
+      import fs from 'node:fs';
+      import { buildMessage, buildPredictionMessage } from ${JSON.stringify(path.join(workspace, 'scripts', 'notify.mjs'))};
+      const bundle = JSON.parse(fs.readFileSync(${JSON.stringify(path.join(workspace, 'data', 'offline.json'))}, 'utf8'));
+      const out = { result: buildMessage(bundle) };
+      if (bundle.prediction && bundle.prediction.activeBatch) {
+        out.prediction = buildPredictionMessage(bundle.prediction.activeBatch);
+      }
+      process.stdout.write(JSON.stringify(out));
+    `;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: workspace,
+      env: { ...process.env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', (d) => { stdout += d.toString(); });
+    child.stderr.on('data', (d) => { stderr += d.toString(); });
+    child.once('error', reject);
+    child.once('close', (code) => {
+      if (code !== 0) return reject(new Error(`生成邮件失败：${stderr.slice(-500)}`));
+      try { resolve(JSON.parse(stdout)); } catch (e) { reject(new Error(`解析邮件失败：${e.message}`)); }
+    });
+  });
+}
+
+/** 云端直发：先开奖结果，再下期预测（顺序铁律） */
+async function sendCloudEmails(githubApi, workspace, result) {
+  if (process.env.SKIP_EMAIL === '1') {
+    log('SKIP_EMAIL=1，跳过云端邮件');
+    return;
+  }
+  try {
+    const messages = await buildMessages(workspace);
+    result.emails = {};
+    // 1) 开奖结果
+    if (messages.result?.html) {
+      result.emails.result = await sendSafe(githubApi, {
+        subject: messages.result.title,
+        html: messages.result.html,
+      });
+    }
+    // 2) 下期预测（必须在开奖结果之后）
+    if (messages.prediction?.html) {
+      result.emails.prediction = await sendSafe(githubApi, {
+        subject: messages.prediction.title,
+        html: messages.prediction.html,
+      });
+    }
+  } catch (error) {
+    log('邮件环节异常：', error.message);
+    result.emails = { error: error.message };
+  }
 }
 
 // 每次运行留痕：验证 GitHub 写权限，也方便排查云端任务是否按时执行。
@@ -182,6 +241,10 @@ exports.main = async (event = {}) => {
     result.commit = pushed.data?.commit?.sha?.slice(0, 7) || null;
     result.message = '已推送到 GitHub';
     await writeRunRecordSafe(bundle, result);
+
+    // 有新开奖才发邮件：先开奖结果，再下期预测
+    await sendCloudEmails(githubApi, workspace, result);
+
     result.elapsedMs = Date.now() - startedAt;
     log(`完成：${bundle.latestIssue} 期，提交 ${result.commit}`);
     return result;
