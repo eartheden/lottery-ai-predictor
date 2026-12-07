@@ -16,7 +16,7 @@
         {
           "name": "dltDrawRefresh",
           "type": "timer",
-          "config": "0 30 14 * * MON,WED,SAT *"
+          "config": "0 30 22 * * MON,WED,SAT *"
         }
       ]
     }
