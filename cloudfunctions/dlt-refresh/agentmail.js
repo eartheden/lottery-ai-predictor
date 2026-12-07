@@ -158,9 +158,23 @@ async function refreshAccessToken(githubApi) {
   return res.data.access_token;
 }
 
+/** 动态获取当前账号的主 alias（改名后旧 alias_id 会失效，必须实时取） */
+async function getPrimaryAlias(accessToken) {
+  const res = await httpsJson(API_HOST, '/v1/me', {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (res.status !== 200 || !res.data?.data?.aliases?.length) {
+    throw new Error(`GetMe 失败：HTTP ${res.status} ${res.text.slice(0, 160)}`);
+  }
+  const aliases = res.data.data.aliases;
+  const alias = aliases.find((a) => a.is_primary) || aliases[0];
+  log('当前发件别名：', alias.email, alias.alias_id);
+  return alias.alias_id;
+}
+
 /** 两步确认发信 */
-async function sendMail(accessToken, { subject, html, to }) {
-  const aliasId = process.env.AGENTLY_ALIAS_ID || DEFAULT_ALIAS_ID;
+async function sendMail(accessToken, aliasId, { subject, html, to }) {
+  aliasId = aliasId || process.env.AGENTLY_ALIAS_ID || DEFAULT_ALIAS_ID;
   const recipient = process.env.NOTIFY_EMAIL_TO || to || DEFAULT_TO;
   const pathname = `/v1/aliases/${encodeURIComponent(aliasId)}/messages/send`;
   const payload = {
@@ -195,9 +209,9 @@ async function sendMail(accessToken, { subject, html, to }) {
 }
 
 /** 发一封邮件（复用已取到的 access token）；返回 {sent, error}（不抛） */
-async function sendSafe(access, message) {
+async function sendSafe(access, aliasId, message) {
   try {
-    const r = await sendMail(access, message);
+    const r = await sendMail(access, aliasId, message);
     log('已发出：', message.subject, r);
     return { sent: true, ...r };
   } catch (error) {
@@ -206,9 +220,11 @@ async function sendSafe(access, message) {
   }
 }
 
-/** 刷新一次令牌，供多封邮件共用 */
+/** 刷新一次令牌 + 取一次 alias，供多封邮件共用 */
 async function getAccessToken(githubApi) {
-  return refreshAccessToken(githubApi);
+  const access = await refreshAccessToken(githubApi);
+  const aliasId = await getPrimaryAlias(access);
+  return { access, aliasId };
 }
 
 module.exports = { sendSafe, getAccessToken, encrypt, decrypt };

@@ -128,17 +128,17 @@ async function sendCloudEmails(githubApi, workspace, result) {
   try {
     const messages = await buildMessages(workspace);
     result.emails = {};
-    const access = await getAccessToken(githubApi);
+    const { access, aliasId } = await getAccessToken(githubApi);
     // 1) 开奖结果
     if (messages.result?.html) {
-      result.emails.result = await sendSafe(access, {
+      result.emails.result = await sendSafe(access, aliasId, {
         subject: messages.result.title,
         html: messages.result.html,
       });
     }
     // 2) 下期预测（必须在开奖结果之后）
     if (messages.prediction?.html) {
-      result.emails.prediction = await sendSafe(access, {
+      result.emails.prediction = await sendSafe(access, aliasId, {
         subject: messages.prediction.title,
         html: messages.prediction.html,
       });
