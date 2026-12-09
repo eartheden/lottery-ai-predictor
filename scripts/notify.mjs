@@ -148,7 +148,13 @@ function evaluatePredictions(issue, front, back, snapshotBatches) {
     winCount: wins.length,
     best,
     maxFront,
-    lines: wins.map((r) => `${r.tier}（${r.method} 前${r.frontHits}+后${r.backHits}）`),
+    lines: wins.map((r) => `${METHOD_LABELS[r.method] || r.method} 前${r.frontHits}+后${r.backHits} → ${r.tier}`),
+    details: results.map((r) => ({
+      label: METHOD_LABELS[r.method] || r.method || '—',
+      frontHits: r.frontHits,
+      backHits: r.backHits,
+      tier: r.tier,
+    })),
   };
 }
 
@@ -259,10 +265,10 @@ function buildMessage(snapshot) {
   if (pred) {
     t.push('');
     if (pred.winCount > 0) {
-      t.push(`本期预测战绩：${pred.total} 组中 ${pred.winCount} 组中奖，最高 ${pred.best}`);
-      t.push(`　${pred.lines.join('；')}`);
+      t.push(`★★★ 你中奖了！${pred.total} 组中 ${pred.winCount} 组中奖，最高 ${pred.best} ★★★`);
+      pred.lines.forEach((line) => t.push(`　★ ${line}`));
     } else {
-      t.push(`本期预测战绩：${pred.total} 组均未中奖（前区最多命中 ${pred.maxFront} 个）`);
+      t.push(`── 你的选号结果：${pred.total} 组均未中奖（前区最多命中 ${pred.maxFront} 个）──`);
       t.push('　下期继续，好运在路上');
     }
   }
@@ -310,17 +316,44 @@ function buildMessage(snapshot) {
       　·　本期销量 <strong style="color:${RED};font-size:15px">${money(game.sales) || '-'}</strong>
     </div>`;
 
+  const detailRows = pred
+    ? pred.details
+        .map((d) => {
+          const hit = d.tier
+            ? `<span style="color:${RED};font-weight:700">${d.tier}</span>`
+            : `<span style="color:#98a2ab">未中</span>`;
+          return `<tr>
+            <td style="padding:6px 8px;border-bottom:1px solid #ebe3d6;font-size:12px;color:${INK}">${d.label}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #ebe3d6;font-size:12px;color:#8a755f;text-align:center">前${d.frontHits} + 后${d.backHits}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #ebe3d6;font-size:12px;text-align:right">${hit}</td>
+          </tr>`;
+        })
+        .join('')
+    : '';
+
+  // 战绩横幅：中奖/未中奖都用醒目大色块，放到开奖号码正下方，第一眼就看到结果。
   const predBlock = pred
-    ? `<div style="margin-top:16px;border-left:3px solid ${GOLD};background:#fffdf5;padding:12px 14px;border-radius:0 10px 10px 0">
-        <div style="font-size:13px;color:${GOLD};font-weight:700;letter-spacing:1px">本期预测战绩</div>
-        <div style="font-size:13px;color:${INK};margin-top:6px;line-height:1.7">
-          ${
-            pred.winCount > 0
-              ? `${pred.total} 组中 <strong style="color:${RED}">${pred.winCount} 组中奖</strong>，最高 <strong style="color:${RED}">${pred.best}</strong><br><span style="color:#96795c">${pred.lines.join('；')}</span>`
-              : `${pred.total} 组均未中奖（前区最多命中 ${pred.maxFront} 个）<br><span style="color:#96795c">下期继续，好运在路上</span>`
-          }
-        </div>
-      </div>`
+    ? pred.winCount > 0
+      ? `<div style="margin:18px 0 6px;border-radius:14px;overflow:hidden;border:2px solid ${GOLD};box-shadow:0 4px 14px rgba(193,39,45,.18)">
+          <div style="background:linear-gradient(135deg,${RED},${RED_LIGHT});padding:18px 14px;text-align:center;color:#fff">
+            <div style="font-size:12px;letter-spacing:3px;color:#ffe6c7">你 的 选 号 · 中 奖 结 果</div>
+            <div style="font-size:30px;font-weight:800;margin-top:8px">★ 恭喜中奖 ${pred.winCount} 组 ★</div>
+            <div style="display:inline-block;margin-top:10px;padding:5px 18px;background:${GOLD};border-radius:14px;font-size:14px;font-weight:700">最高奖级 ${pred.best}</div>
+          </div>
+          <div style="background:#fffdf5;padding:8px 14px 10px">
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">${detailRows}</table>
+          </div>
+        </div>`
+      : `<div style="margin:18px 0 6px;border-radius:14px;overflow:hidden;border:2px solid #9fb0bf">
+          <div style="background:linear-gradient(135deg,#2f3f4f,#52687c);padding:18px 14px;text-align:center;color:#fff">
+            <div style="font-size:12px;letter-spacing:3px;color:#cbd8e3">你 的 选 号 · 中 奖 结 果</div>
+            <div style="font-size:25px;font-weight:800;margin-top:8px">本期 ${pred.total} 组均未中奖</div>
+            <div style="font-size:13px;margin-top:8px;color:#cbd8e3">前区最多命中 ${pred.maxFront} 个 · 下期继续，好运在路上</div>
+          </div>
+          <div style="background:#f6f8fa;padding:8px 14px 10px">
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">${detailRows}</table>
+          </div>
+        </div>`
     : '';
 
   const nextBlock = next
@@ -344,16 +377,20 @@ function buildMessage(snapshot) {
       <div style="text-align:center;font-size:12px;color:${GOLD};letter-spacing:5px">本 期 开 奖 号 码</div>
       <div style="margin:14px 0 4px">${ballRow(front, back)}</div>
       <div style="text-align:center;font-size:11px;color:#b79c80;margin-top:10px">前区 5 个 · 后区 2 个</div>
+      ${predBlock}
       ${prizeBlock}
       ${poolRow}
-      ${predBlock}
       ${nextBlock}
       ${warnBlock}
     `,
     footerNote: `开奖结果以中国体育彩票官方公告为准，本邮件仅作信息汇总。<br>理性购彩，量力而行，祝您好运连连！`,
   });
 
-  const title = `【喜报】大乐透第 ${issue} 期开奖结果`;
+  const title = pred
+    ? pred.winCount > 0
+      ? `【中奖喜报】大乐透第 ${issue} 期 · 命中${pred.best}`
+      : `【开奖结果】大乐透第 ${issue} 期 · 选号未中奖`
+    : `【开奖结果】大乐透第 ${issue} 期开奖结果`;
   return { issue, title, text: t.join('\n'), html };
 }
 
