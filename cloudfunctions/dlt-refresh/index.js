@@ -90,6 +90,75 @@ function drawSignature(bundle) {
   return `${bundle?.latestIssue || ''}|${JSON.stringify(bundle?.draws?.[0] || null)}`;
 }
 
+/**
+ * 云函数每次在全新的 /tmp workspace 构建，predictions.json 不会随代码打包。
+ * 从 GitHub 拉取持久化的预测存档写进 workspace，让 server.mjs 能结算上一批号码；
+ * 构建完再写回，形成闭环。否则每期都只有新生成的一批，历史战绩全丢，
+ * 开奖邮件也读不到对应批次 → 战绩模块被静默跳过。
+ */
+async function loadPredictions(workspace) {
+  const remote = await githubApi('data/predictions.json');
+  const file = path.join(workspace, 'data', 'predictions.json');
+  if (remote.status === 200 && remote.data?.content) {
+    const text = Buffer.from(remote.data.content, 'base64').toString('utf8');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, text, 'utf8');
+    let count = 0;
+    try {
+      count = (JSON.parse(text)?.batches || []).length;
+    } catch {
+      /* 存档损坏也照常交给 server 兜底重建 */
+    }
+    log(`已载入预测存档：${count} 个批次`);
+    return { status: remote.status, sha: remote.data?.sha };
+  }
+  // GitHub 还没有存档（首次部署）：保留打包进 workspace 的种子存档，
+  // 里面带着上一批 pending 号码，让 server 能立刻结算并写回 GitHub。
+  let seeded = false;
+  try {
+    const seed = JSON.parse(await fs.readFile(file, 'utf8'));
+    seeded = Array.isArray(seed?.batches) && seed.batches.length > 0;
+  } catch {
+    /* 没有种子就交给 server 从空存档开始 */
+  }
+  log(seeded ? 'GitHub 无存档，使用打包的种子存档' : 'GitHub 无存档且无种子，server 从空存档开始');
+  return { status: remote.status, sha: undefined };
+}
+
+async function savePredictions(workspace, remote, result) {
+  const file = path.join(workspace, 'data', 'predictions.json');
+  let text;
+  try {
+    text = await fs.readFile(file, 'utf8');
+  } catch {
+    result.predictionsSaved = false;
+    return;
+  }
+  let batches = [];
+  try {
+    batches = JSON.parse(text)?.batches || [];
+  } catch {
+    result.predictionsSaved = false;
+    return;
+  }
+  if (!Array.isArray(batches) || !batches.length) {
+    result.predictionsSaved = false;
+    return;
+  }
+  const latestTarget = batches[0]?.targetIssue || '';
+  await githubApi('data/predictions.json', {
+    method: 'PUT',
+    body: {
+      message: `chore: 云端更新预测存档 ${latestTarget}`,
+      content: Buffer.from(text).toString('base64'),
+      branch: BRANCH,
+      sha: remote.status === 200 ? remote.sha : undefined,
+    },
+  });
+  result.predictionsSaved = true;
+  result.predictionsBatches = batches.length;
+}
+
 /** 用 notify.mjs 的模板函数生成两类邮件（子进程 import ESM，输出 JSON） */
 function buildMessages(workspace) {
   return new Promise((resolve, reject) => {
@@ -189,10 +258,14 @@ exports.main = async (event = {}) => {
   const startedAt = Date.now();
   try {
     // 显式发信入口：验证/补发邮件，不改数据。
+    // 但仍需载入预测存档，否则 build 出的快照没有历史批次，邮件战绩为空。
     if (event.sendEmailNow === true) {
       const workspace = await prepareWorkspace();
+      const predRemote = await loadPredictions(workspace);
       await runBuild(workspace);
       const result = { code: 0, action: 'sendEmailNow' };
+      // 补发不改数据，但构建过程可能结算了批次，把结算结果写回以免下期又丢。
+      await savePredictions(workspace, predRemote, result);
       await sendCloudEmails(githubApi, workspace, result);
       result.elapsedMs = Date.now() - startedAt;
       return result;
@@ -200,6 +273,7 @@ exports.main = async (event = {}) => {
 
     log('开始云端刷新');
     const workspace = await prepareWorkspace();
+    const predRemote = await loadPredictions(workspace);
     await runBuild(workspace);
 
     const bundle = JSON.parse(
@@ -233,6 +307,8 @@ exports.main = async (event = {}) => {
       if (drawSignature(previous) === drawSignature(bundle)) {
         log(`期号 ${bundle.latestIssue} 与线上一致，跳过提交`);
         result.message = '无新开奖';
+        // 快照没变，但本轮可能结算了上一批号码或生成了新一批，存档仍要写回。
+        await savePredictions(workspace, predRemote, result);
         await writeRunRecordSafe(bundle, result);
         result.elapsedMs = Date.now() - startedAt;
         return result;
@@ -251,6 +327,7 @@ exports.main = async (event = {}) => {
     result.pushed = true;
     result.commit = pushed.data?.commit?.sha?.slice(0, 7) || null;
     result.message = '已推送到 GitHub';
+    await savePredictions(workspace, predRemote, result);
     await writeRunRecordSafe(bundle, result);
 
     // 有新开奖才发邮件：先开奖结果，再下期预测
