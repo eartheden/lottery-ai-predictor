@@ -578,7 +578,7 @@ export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssu
     throw new Error('期号格式不正确');
   }
 
-  // 每策略固定 1 组：6 种策略正好 6 组。种子固定为策略列表，
+  // 每策略固定 1 组：7 种策略正好 7 组。种子固定为策略列表，
   // 这样战绩（权重）变化不会改变同一期的号码，权重只用于分析与展示。
   const fingerprint = METHODS.map((item) => item.key).join(',');
   const random = mulberry32(hashString(`${targetIssue}|${fingerprint}`));
