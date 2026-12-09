@@ -9,8 +9,7 @@
       "memorySize": 512,
       "envVariables": {
         "GITHUB_REPO": "eartheden/lottery-ai-predictor",
-        "GITHUB_BRANCH": "main",
-        "AGENTLY_STATE_KEY": "rEVgxPYVK85kH-VXb-PMvM1EGZ5HvvEfLxPlSj0OoS8"
+        "GITHUB_BRANCH": "main"
       },
       "triggers": [
         {
