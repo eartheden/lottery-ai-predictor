@@ -17,6 +17,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = path.join(__dirname, 'data');
 const CACHE_FILE = path.join(DATA_DIR, 'overview-cache.json');
 const PRED_FILE = path.join(DATA_DIR, 'predictions.json');
+const OFFLINE_FILE = path.join(DATA_DIR, 'offline.json');
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || '127.0.0.1';
 const UPSTREAM = 'https://webapi.sporttery.cn/gateway/lottery/getHistoryPageListV1.qry';
@@ -76,6 +77,7 @@ const MIME = {
 const memoryCache = new Map();
 let overviewCache = null;
 let diskCachePromise = null;
+let offlineBundlePromise = null;
 
 function getMemory(key) {
   const hit = memoryCache.get(key);
@@ -250,7 +252,7 @@ async function buildOverview(force = false) {
         updatedAt: disk.updatedAt || new Date().toISOString(),
         refreshMs: REFRESH_MS,
         stale: true,
-        game: { ...disk.game, stale: true },
+        game: { ...disk.game, stale: true, next: nextDraw() },
         warning: error.message,
       };
     }
@@ -311,17 +313,39 @@ async function getHistoryPage(page, pageSize) {
   return value;
 }
 
+async function readOfflineBundle() {
+  if (!offlineBundlePromise) {
+    offlineBundlePromise = fs.readFile(OFFLINE_FILE, 'utf8')
+      .then((text) => JSON.parse(text))
+      .catch(() => null);
+  }
+  return offlineBundlePromise;
+}
+
 async function getHistory(page, pageSize) {
-  const value = await getHistoryPage(page, pageSize);
-  return {
-    success: true,
-    gameNo: GAME.no,
-    page,
-    pageSize,
-    total: toNumber(value.total) || 0,
-    pages: toNumber(value.pages) || 0,
-    draws: (value.list || []).map((raw) => normalizeDraw(raw, { summary: true })),
-  };
+  try {
+    const value = await getHistoryPage(page, pageSize);
+    return {
+      success: true,
+      gameNo: GAME.no,
+      page,
+      pageSize,
+      total: toNumber(value.total) || 0,
+      pages: toNumber(value.pages) || 0,
+      draws: (value.list || []).map((raw) => normalizeDraw(raw, { summary: true })),
+    };
+  } catch (error) {
+    const bundle = await readOfflineBundle();
+    const draws = Array.isArray(bundle?.draws) ? bundle.draws : [];
+    if (!draws.length) throw error;
+    const start = (page - 1) * pageSize;
+    return {
+      success: true, stale: true, warning: error.message, gameNo: GAME.no,
+      page, pageSize, total: draws.length,
+      pages: Math.ceil(draws.length / pageSize),
+      draws: draws.slice(start, start + pageSize),
+    };
+  }
 }
 
 async function findIssue(issue) {
@@ -493,8 +517,18 @@ async function getAnalysis(limit, force = false) {
   }
   const cached = getMemory(key);
   if (cached) return cached;
-  const value = await getHistoryPage(1, limit);
-  const result = buildAnalysis(value, limit);
+  let result;
+  try {
+    const value = await getHistoryPage(1, limit);
+    result = buildAnalysis(value, limit);
+  } catch (error) {
+    const bundle = await readOfflineBundle();
+    const analyses = bundle?.analysis || {};
+    const keys = Object.keys(analyses).map(Number).filter(Number.isFinite).sort((a,b)=>a-b);
+    const picked = keys.filter((k)=>k<=limit).at(-1) ?? keys[0];
+    if (!picked || !analyses[picked]) throw error;
+    result = { ...analyses[picked], stale: true, warning: error.message };
+  }
   // 与 history 的 60s 缓存同寿命，避免 30~60s 窗口内两套统计口径不一致
   setMemory(key, result, 60_000);
   return result;
@@ -885,7 +919,6 @@ function json(res, status, body) {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(payload),
     'Cache-Control': 'no-store',
-    'Access-Control-Allow-Origin': '*',
   });
   res.end(payload);
 }
@@ -941,8 +974,7 @@ async function route(req, res) {
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
+      'Access-Control-Allow-Methods': 'GET,OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type',
     });
     return res.end();
@@ -950,6 +982,9 @@ async function route(req, res) {
 
   if (pathname === '/api/predictions') {
     if (req.method === 'POST') {
+      const remote = req.socket.remoteAddress || '';
+      const isLocal = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote);
+      if (!isLocal) return json(res, 403, { success: false, error: '预测写入仅允许本机访问' });
       const body = await readJsonBody(req);
       const batch = await createPredictionBatch(body);
       notifyPredictionBatch(batch);

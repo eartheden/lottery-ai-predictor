@@ -348,7 +348,7 @@
 
     refs.heroCard.innerHTML = `
       <div class="hero-card-top">
-        <span class="badge"><span class="live-dot"></span> 最新开奖</span>
+        <span class="badge"><span class="live-dot"></span> ${draw.stale ? '缓存开奖' : '最新开奖'}</span>
         <span class="issue-pill">第 ${escapeHtml(draw.issue)} 期</span>
       </div>
       ${
@@ -791,7 +791,7 @@
       loadAnalysis(state.analysisLimit, { force: manual, silent: !manual }),
     ]);
     if (state.history.loaded && state.history.page === 1 && !state.history.search) loadHistory();
-    if (!state.prediction.loaded) loadPredictions({ silent: true });
+    if (manual || !state.prediction.loaded) loadPredictions({ silent: true });
   }
 
   function renderTrendInsights() {
@@ -1203,7 +1203,7 @@
     const labels = [...new Set(results.map((result) => METHODS[result.method]?.label || '号码'))];
     const summary = settled
       ? `第 ${batch.targetIssue} 期 · ${results.length} 组 · 已开奖结算`
-      : `第 ${batch.targetIssue} 期 · 自动生成 ${results.length} 组 · ${labels.join(' / ')}`;
+      : `第 ${batch.targetIssue} 期 · ${results.length} 组参考号码`;
     const viewingHistory = batch && batch.id !== homeBatch()?.id;
     refs.predictSummary.innerHTML = `${escapeHtml(summary)}${
       viewingHistory ? ' <button class="text-btn summary-back" id="backToActiveBtn" type="button">回到当前期</button>' : ''
@@ -1774,5 +1774,105 @@
   init().catch((error) => {
     console.error(error);
     showToast('页面初始化失败，请刷新重试', 'error');
+  });
+})();
+
+
+/* Neon stage effects: particle field, mouse spotlight, 3D tilt. */
+(() => {
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduce) return;
+
+  const canvas = document.createElement('canvas');
+  canvas.id = 'fx-canvas';
+  document.body.prepend(canvas);
+  const spot = document.createElement('div');
+  spot.id = 'fx-spotlight';
+  document.body.prepend(spot);
+
+  const ctx = canvas.getContext('2d');
+  let w = 0, h = 0, points = [];
+  const mouse = { x: -9999, y: -9999 };
+  const colors = ['255,59,71', '56,189,248', '255,194,75', '167,139,250'];
+
+  function resize() {
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    w = window.innerWidth; h = window.innerHeight;
+    canvas.width = w * ratio; canvas.height = h * ratio;
+    canvas.style.width = w + 'px'; canvas.style.height = h + 'px';
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    const count = Math.min(120, Math.max(55, Math.floor(w * h / 16000)));
+    points = Array.from({ length: count }, (_, i) => ({
+      x: Math.random() * w, y: Math.random() * h,
+      vx: (Math.random() - .5) * .35, vy: (Math.random() - .5) * .35,
+      r: Math.random() * 1.9 + .6,
+      c: colors[i % colors.length],
+      tw: Math.random() * Math.PI * 2,
+    }));
+  }
+
+  function frame(t) {
+    ctx.clearRect(0, 0, w, h);
+    for (const p of points) {
+      p.x += p.vx; p.y += p.vy;
+      if (p.x < -20) p.x = w + 20; if (p.x > w + 20) p.x = -20;
+      if (p.y < -20) p.y = h + 20; if (p.y > h + 20) p.y = -20;
+      const dx = p.x - mouse.x, dy = p.y - mouse.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < 26000) { p.x += dx * .012; p.y += dy * .012; }
+      const alpha = .42 + Math.sin(t / 700 + p.tw) * .28;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(${p.c},${alpha})`;
+      ctx.shadowColor = `rgba(${p.c},.9)`;
+      ctx.shadowBlur = 12;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+    for (let i = 0; i < points.length; i++) {
+      for (let j = i + 1; j < points.length; j++) {
+        const a = points[i], b = points[j];
+        const dx = a.x - b.x, dy = a.y - b.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < 13500) {
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+          ctx.strokeStyle = `rgba(125,211,252,${(1 - d2 / 13500) * .16})`;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+      }
+    }
+    requestAnimationFrame(frame);
+  }
+
+  window.addEventListener('resize', resize);
+  window.addEventListener('pointermove', (event) => {
+    mouse.x = event.clientX; mouse.y = event.clientY;
+    spot.style.setProperty('--mx', event.clientX + 'px');
+    spot.style.setProperty('--my', event.clientY + 'px');
+  }, { passive: true });
+  resize();
+  requestAnimationFrame(frame);
+
+  const tiltSelector = '.prediction-card, .hero-card, .quick-stat, .insight-card';
+  document.addEventListener('pointermove', (event) => {
+    const card = event.target.closest(tiltSelector);
+    document.querySelectorAll(tiltSelector).forEach((el) => {
+      if (el !== card && el.dataset.tilted) {
+        el.style.transform = '';
+        delete el.dataset.tilted;
+      }
+    });
+    if (!card || window.innerWidth < 760) return;
+    const rect = card.getBoundingClientRect();
+    const x = (event.clientX - rect.left) / rect.width - .5;
+    const y = (event.clientY - rect.top) / rect.height - .5;
+    card.dataset.tilted = '1';
+    card.style.transform =
+      `perspective(900px) rotateX(${(-y * 7).toFixed(2)}deg) rotateY(${(x * 9).toFixed(2)}deg) translateY(-5px) scale(1.012)`;
+  }, { passive: true });
+  document.addEventListener('pointerleave', () => {
+    document.querySelectorAll(tiltSelector).forEach((el) => { el.style.transform = ''; });
   });
 })();
