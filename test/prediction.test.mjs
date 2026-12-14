@@ -10,14 +10,14 @@ const { draws } = bundle;
 const input = { draws: draws.slice(1, 101), godDraws: draws.slice(1),
   targetIssue: draws[0].issue, baseIssue: draws[1].issue };
 
-test('七组可复现、合法且互不重复，覆盖组先选未使用的前区号', () => {
+test('五组可复现、合法且互不重复，覆盖组先选未使用的前区号', () => {
   const batch = generatePredictionBatch(input);
   const rows = batch.results;
-  assert.equal(batch.seed, 'v3');
+  assert.equal(batch.seed, 'v3.1');
   assert.equal(needsAutoBatch([batch], input.targetIssue), false);
   assert.deepEqual(rows, generatePredictionBatch({ ...input, now: new Date(0) }).results);
-  assert.equal(rows.length, 7);
-  assert.equal(new Set(rows.map(r => r.front.join() + ':' + r.back.join())).size, 7);
+  assert.equal(rows.length, 5);
+  assert.equal(new Set(rows.map(r => r.front.join() + ':' + r.back.join())).size, 5);
   for (const { front, back } of rows) {
     for (const [balls, count, max] of [[front,5,35],[back,2,12]]) {
       assert.equal(balls.length, count);

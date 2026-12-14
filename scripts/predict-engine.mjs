@@ -3,10 +3,10 @@
  * 中奖分析 + 自动预测引擎（纯计算，浏览器与 Node 都可复用）
  *
  * 输入：已结算的历史预测批次 + 近期开奖记录
- * 输出：各策略的中奖分析、动态权重、下一期自动生成的 7 组号码
+ * 输出：各策略的中奖分析、动态权重、下一期自动生成的 5 组号码
  *
  * 设计要点：
- * 1. 每种策略固定 1 组，7 种策略正好 7 组；权重只用于展示与分析，不再决定配额；
+ * 1. 每种策略固定 1 组，5 种策略正好 5 组；权重只用于展示与分析，不再决定配额；
  * 2. 中奖分析只统计已结算批次，按时间衰减，命中率先平滑再和整体基线比较；
  * 3. 随机源由「目标期号 + 策略列表」决定，同一期号重复构建不会换号。
  */
@@ -16,15 +16,13 @@ import { analyzeMath, mathPickForIssue } from './math-engine.mjs';
 export const METHODS = [
   { key: 'random', label: '随机对照', short: '随机', color: 'blue' },
   { key: 'frequency', label: '平滑频率', short: '频率', color: 'teal' },
-  { key: 'strata', label: '分区抽样', short: '分区', color: 'violet' },
   { key: 'coverage', label: '低重叠组合', short: '覆盖', color: 'orange' },
-  { key: 'markov', label: '马尔可夫链', short: '链式', color: 'green' },
   { key: 'god', label: '形态回测', short: '形态', color: 'gold' },
   { key: 'math', label: '数学模型集成', short: '模型', color: 'indigo' },
 ];
 
 export const METHOD_KEYS = new Set(METHODS.map((item) => item.key));
-export const PICK_COUNT = 7;
+export const PICK_COUNT = METHODS.length;
 
 const METHOD_MAP = new Map(METHODS.map((item) => [item.key, item]));
 const MIN_WEIGHT = 0.08;
@@ -86,17 +84,6 @@ function weightedSample(items, count, weightFn, random) {
   return picked.sort((a, b) => a - b);
 }
 
-function pad2(value) {
-  return String(value).padStart(2, '0');
-}
-
-function isPlausible(front) {
-  const sum = front.reduce((total, n) => total + n, 0);
-  const odd = front.filter((n) => n % 2 === 1).length;
-  const big = front.filter((n) => n >= 18).length;
-  return sum >= 45 && sum <= 145 && odd >= 1 && odd <= 4 && big >= 1 && big <= 4;
-}
-
 function computeFeatures(front, back) {
   const sum = front.reduce((total, n) => total + n, 0);
   const odd = front.filter((n) => n % 2 === 1).length;
@@ -118,38 +105,6 @@ function computeFeatures(front, back) {
     structure: `${odd}奇${5 - odd}偶 · ${big}大${5 - big}小`,
     backSum: back.reduce((total, n) => total + n, 0),
   };
-}
-
-function frontBack(draws) {
-  const draw = draws[0];
-  if (!draw?.groups) return { front: [], back: [] };
-  return {
-    front: (draw.groups[0]?.balls || []).map(Number),
-    back: (draw.groups[1]?.balls || []).map(Number),
-  };
-}
-
-/** 相邻两期号码转移矩阵：上期开 n → 下期出现 m 的次数 */
-function markovTransitions(draws) {
-  const front = new Map();
-  const back = new Map();
-  for (let i = draws.length - 1; i > 0; i -= 1) {
-    const prevFront = (draws[i].groups?.[0]?.balls || []).map(Number);
-    const nextFront = (draws[i - 1].groups?.[0]?.balls || []).map(Number);
-    for (const p of prevFront) {
-      if (!front.has(p)) front.set(p, new Map());
-      const row = front.get(p);
-      for (const m of nextFront) row.set(m, (row.get(m) || 0) + 1);
-    }
-    const prevBack = (draws[i].groups?.[1]?.balls || []).map(Number);
-    const nextBack = (draws[i - 1].groups?.[1]?.balls || []).map(Number);
-    for (const p of prevBack) {
-      if (!back.has(p)) back.set(p, new Map());
-      const row = back.get(p);
-      for (const m of nextBack) row.set(m, (row.get(m) || 0) + 1);
-    }
-  }
-  return { front, back };
 }
 
 /* ============================================================
@@ -307,7 +262,6 @@ export function allocateByWeight(weights, count = PICK_COUNT) {
 
 function candidateFor(method, context, random) {
   const { draws, issueBase, index, god, math, targetIssue } = context;
-  const last = frontBack(draws);
   let front = [];
   let back = [];
   let extra = '';
@@ -371,17 +325,11 @@ function candidateFor(method, context, random) {
       extra: `近 ${draws.length} 期频率与 50 期均匀先验加权` };
   }
 
-  if (method === 'strata') {
-    const sample = (width, count) => Array.from({ length: count }, (_, i) =>
-      i * width + 1 + Math.floor(random() * width));
-    return { front: sample(7, 5), back: sample(6, 2), extra: '前区每 7 个号、后区每 6 个号各抽一个' };
-  }
-
   if (method === 'coverage') {
     function leastUsed(key, range, count) {
       const uses = Array(range + 1).fill(0);
       for (const row of context.results) for (const n of row[key]) uses[n]++;
-      // 先洗牌打破同频并列，再优先选择其他六组中出现最少的号。
+      // 先洗牌打破同频并列，再优先选择其他四组中出现最少的号。
       const pool = Array.from({ length: range }, (_, i) => i + 1);
       for (let i = range - 1; i > 0; i--) {
         const j = Math.floor(random() * (i + 1));
@@ -390,40 +338,10 @@ function candidateFor(method, context, random) {
       return pool.sort((a,b) => uses[a] - uses[b]).slice(0, count).sort((a,b) => a-b);
     }
     return { front: leastUsed('front', 35, 5), back: leastUsed('back', 12, 2),
-      extra: '优先补充其余六组中未出现或使用较少的号码' };
+      extra: '优先补充其余四组中未出现或使用较少的号码' };
   }
 
-  const { front: transF, back: transB } = markovTransitions(draws);
-  if (!last.front.length) {
-    for (let attempt = 0; attempt < 60; attempt += 1) {
-      front = sampleUniform(random, 1, 35, 5);
-      back = sampleUniform(random, 1, 12, 2);
-      if (isPlausible(front)) break;
-    }
-    return { front, back, extra: '缺少上期号码，退化为随机采样' };
-  }
-  const markovFront = [];
-  const markovBack = [];
-  for (let n = 1; n <= 35; n += 1) {
-    let total = 0;
-    for (const p of last.front) total += transF.get(p)?.get(n) || 0;
-    markovFront.push({ value: n, score: total });
-  }
-  for (let n = 1; n <= 12; n += 1) {
-    let total = 0;
-    for (const p of last.back) total += transB.get(p)?.get(n) || 0;
-    markovBack.push({ value: n, score: total });
-  }
-  for (let attempt = 0; attempt < 60; attempt += 1) {
-    front = weightedSample(markovFront, 5, (item) => 1 + item.score * 1.6, random);
-    back = weightedSample(markovBack, 2, (item) => 1 + item.score * 1.6, random);
-    if (isPlausible(front) && back.length === 2) break;
-  }
-  return {
-    front,
-    back,
-    extra: `相邻期转移矩阵，由上期前区 ${last.front.map(pad2).join(' ')} 出发采样`,
-  };
+  throw new Error('未知策略');
 }
 
 /**
@@ -456,7 +374,7 @@ export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssu
   const issueBase = Number(targetIssue);
   const allocation = METHODS.map((item) => ({ key: item.key, count: 1 }));
 
-  // 形态回测与数学模型各做一次长历史分析，7 组采样复用同一份结果
+  // 形态回测与数学模型各做一次长历史分析，5 组采样复用同一份结果
   let god = null;
   if (history.length >= 40 && allocation.some((slot) => slot.key === 'god')) {
     try {
@@ -510,7 +428,7 @@ export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssu
     status: 'pending',
     auto: true,
     methods: usedMethods,
-    seed: 'v3',
+    seed: 'v3.1',
     analysisLimit: draws.length,
     results: usedMethods.map(key => results.find(row => row.method === key)),
     winCount: 0,

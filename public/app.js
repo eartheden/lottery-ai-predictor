@@ -1188,13 +1188,21 @@
       </div>`;
   }
 
-  function renderPredictions() {
+  function versionOf(batch) {
+    return ['v3', 'v3.1'].includes(batch.seed) ? batch.seed.toUpperCase() : '历史版';
+  }
+
+  function renderPredictions(expanded = false) {
     const batch = currentBatch();
-    const results = state.prediction.results;
+    const archived = batch?.results || [];
+    const canExpand = batch?.status === 'pending' && archived.length > 5;
+    const results = canExpand && !expanded ? archived.slice(0, 5) : archived;
+    state.prediction.results = results;
+    refs.copyAllBtn.textContent = results.length ? `复制这 ${results.length} 组` : '复制全部';
 
     const distinct = key => new Set(results.flatMap(row => row[key])).size;
     $('#batchStrip').innerHTML = results.length ? `
-      <div><span>号码版本</span><b>${batch.seed === 'v3' ? 'V3' : '历史版'}</b></div>
+      <div><span>号码版本</span><b>${versionOf(batch)}</b></div>
       <div><span>前区覆盖</span><b>${distinct('front')} <small>/ 35</small></b></div>
       <div><span>后区覆盖</span><b>${distinct('back')} <small>/ 12</small></b></div>
       <div><span>开奖命中</span><b>${batch.status === 'settled' ? batch.winCount + ' 组中奖' : '待核对'}</b></div>` : '';
@@ -1210,7 +1218,6 @@
     }
 
     const settled = batch?.status === 'settled';
-    const labels = [...new Set(results.map((result) => METHODS[result.method]?.label || '号码'))];
     const summary = settled
       ? `第 ${batch.targetIssue} 期 · ${results.length} 组 · 已开奖结算`
       : `第 ${batch.targetIssue} 期 · ${results.length} 组参考号码`;
@@ -1218,6 +1225,15 @@
     refs.predictSummary.innerHTML = `${escapeHtml(summary)}${
       viewingHistory ? ' <button class="text-btn summary-back" id="backToActiveBtn" type="button">回到当前期</button>' : ''
     }`;
+    if (canExpand) {
+      const toggle = document.createElement('button');
+      toggle.className = 'text-btn summary-back';
+      toggle.type = 'button';
+      toggle.textContent = expanded ? '收起至前 5 组' : `查看原存档全部 ${archived.length} 组`;
+      toggle.setAttribute('aria-expanded', String(expanded));
+      toggle.addEventListener('click', () => renderPredictions(!expanded));
+      refs.predictSummary.append(toggle);
+    }
     $('#backToActiveBtn', refs.predictSummary)?.addEventListener('click', () => {
       const active = state.prediction.activeBatch || state.prediction.batches[0] || null;
       if (active) openBatch(active.id);
@@ -1262,7 +1278,7 @@
             <span>跨度 <b>${result.features?.span ?? '—'}</b></span>
           </div>
           ${resultLine}
-          <p class="pred-reason">${escapeHtml(batch.seed !== 'v3' && result.method === 'random' ? '旧版随机抽样，含形态筛选' : result.reason || '')}</p>
+          <p class="pred-reason">${escapeHtml(versionOf(batch) === '历史版' && result.method === 'random' ? '旧版随机抽样，含形态筛选' : result.reason || '')}</p>
           <button class="text-btn" type="button" data-copy-index="${index}">复制这组</button>
         </article>`;
       })
@@ -1443,7 +1459,7 @@
       if (batch.status !== 'settled') continue;
       for (const result of batch.results) {
         const label = METHODS[result.method]?.label || result.method;
-        const key = (batch.seed === 'v3' ? 'V3 · ' : '旧版 · ') + label;
+        const key = versionOf(batch) + ' · ' + label;
         const row = totals.get(key) || { count: 0, front: 0, back: 0, wins: 0 };
         row.count++;
         row.front += Number(result.frontHits) || 0;
