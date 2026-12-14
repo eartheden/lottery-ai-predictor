@@ -78,12 +78,18 @@ async function collect() {
     console.log(`  page ${page}: ${list.length} 期`);
     if (list.length < PAGE_SIZE) break;
   }
-  if (!draws.length) throw new Error('历史开奖为空');
+  if (String(draws[0]?.issue) !== String(overview.game.issue) ||
+      draws.some((draw,i) => i && Number(draw.issue) >= Number(draws[i-1].issue))) {
+    throw new Error('历史分页与开奖期号不一致，保留原快照');
+  }
 
   console.log('· 拉取走势分析');
   const analysis = {};
   for (const limit of ANALYSIS_LIMITS) {
     analysis[limit] = await getJson(`/api/analysis?limit=${limit}`);
+    if (String(analysis[limit]?.draws?.[0]?.issue) !== String(overview.game.issue)) {
+      throw new Error('走势与开奖期号不一致');
+    }
     console.log(`  limit=${limit} ok`);
   }
 

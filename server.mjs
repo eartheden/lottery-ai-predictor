@@ -118,7 +118,7 @@ function nextDraw(now = new Date()) {
     if (!GAME.schedule.days.includes(weekday)) continue;
     const saleAt = Date.UTC(y, mo, d + offset, GAME.schedule.saleEnd[0] - 8, GAME.schedule.saleEnd[1], 0);
     const drawAt = Date.UTC(y, mo, d + offset, GAME.schedule.draw[0] - 8, GAME.schedule.draw[1], 0);
-    if (saleAt > now.getTime()) {
+    if (drawAt > now.getTime()) {
       return {
         saleAt: new Date(saleAt).toISOString(),
         drawAt: new Date(drawAt).toISOString(),
@@ -701,6 +701,7 @@ async function getPredictionState() {
     // 规律挖掘要 600 期样本 + 240 期留出回测，比自动批次用的 100 期更长
     const history = await getHistory(1, 600);
     godDraws = Array.isArray(history?.draws) ? history.draws : [];
+    if (latest && String(godDraws[0]?.issue) !== String(latest.issue)) godDraws = [];
     if (godDraws.length >= 40) {
       godPrediction = buildGodPrediction(godDraws, {
         targetIssue: nextIssue,
@@ -730,10 +731,10 @@ async function getPredictionState() {
   if (latest && nextIssue && needsAutoBatch(store.batches, nextIssue)) {
     if (!autoGenerating) {
       autoGenerating = (async () => {
-        const history = await getHistory(1, 100);
-        const draws = Array.isArray(history?.draws) ? history.draws : [];
+        const draws = godDraws.length ? godDraws.slice(0, 100) : (await getHistory(1, 100)).draws;
+        if (!draws?.length) throw new Error('缺少开奖历史');
         const generated = generatePredictionBatch({
-          draws: draws.length ? draws : [latest],
+          draws,
           analysis,
           baseIssue: latest.issue,
           targetIssue: nextIssue,

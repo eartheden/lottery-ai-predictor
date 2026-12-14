@@ -21,7 +21,7 @@
   var LS_PRED = 'lottery.static.predictions.v1';
   var MAX_BATCHES = 60;
   var MAX_PICKS = 20;
-  var METHOD_KEYS = ['random', 'ai', 'cosmos', 'chaos', 'markov', 'god', 'math'];
+  var METHOD_KEYS = ['random', 'frequency', 'strata', 'coverage', 'ai', 'cosmos', 'chaos', 'markov', 'god', 'math'];
 
   var DLT_TIERS = {
     '5+2': '一等奖',
@@ -44,24 +44,40 @@
   var staticMode = null; // null=还没判定 true=纯静态 false=有后端
   var bundlePromise = null;
 
-  function loadBundle() {
-    if (!bundlePromise) {
-      bundlePromise = (async function () {
-        for (var i = 0; i < REMOTE_BUNDLE_URLS.length; i += 1) {
-          try {
-            var res = await fetch(REMOTE_BUNDLE_URLS[i], { cache: 'no-store' });
-            if (!res.ok) continue;
-            var remote = await res.json();
-            if (remote && remote.latestIssue && Array.isArray(remote.draws)) return remote;
-          } catch (error) {
-            // 换下一个源
-          }
-        }
-        var local = await fetch(BUNDLE_URL, { cache: 'no-store' });
-        if (!local.ok) throw new Error('静态数据快照缺失（' + local.status + '）');
-        return local.json();
-      })();
+  var lastBundle = null;
+  var checkedAt = 0;
+
+  function loadBundle(force) {
+    if (bundlePromise) return bundlePromise;
+    if (!force && lastBundle && Date.now() - checkedAt < 60000) return Promise.resolve(lastBundle);
+    // 首次优先随站发布的快照。手动刷新、定时轮询时也比较远端期号，防止 CDN 回退。
+    async function read(url) {
+      var res = await originalFetch(url, {
+        cache: 'no-store',
+        signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(4500) : undefined,
+      });
+      if (!res.ok) throw new Error('快照不可用');
+      var data = await res.json();
+      if (!data.overview?.game || !data.analysis || !data.draws?.length ||
+          !Number(data.latestIssue) || String(data.latestIssue) !== String(data.draws[0].issue) ||
+          String(data.latestIssue) !== String(data.overview.game.issue)) throw new Error('快照期号异常');
+      return data;
     }
+    bundlePromise = (async function () {
+      var candidates = [];
+      try { candidates.push(await read(BUNDLE_URL)); } catch {}
+      if (!candidates.length || lastBundle || Date.parse(candidates[0].nextDrawAt) <= Date.now()) {
+        var remote = await Promise.allSettled(REMOTE_BUNDLE_URLS.map(read));
+        for (var item of remote) if (item.status === 'fulfilled') candidates.push(item.value);
+      }
+      if (lastBundle) candidates.push(lastBundle);
+      if (!candidates.length) throw new Error('快照加载失败，请刷新重试');
+      candidates.sort((a,b) => Number(b.latestIssue) - Number(a.latestIssue) ||
+        Date.parse(b.generatedAt) - Date.parse(a.generatedAt));
+      lastBundle = candidates[0];
+      checkedAt = Date.now();
+      return lastBundle;
+    })().finally(function () { bundlePromise = null; });
     return bundlePromise;
   }
 
@@ -239,6 +255,12 @@
     var nextIssue = computeNextIssue(bundle.latestIssue, bundle.nextDrawAt);
     var snapshot = bundle.prediction && typeof bundle.prediction === 'object' ? bundle.prediction : null;
     var snapshotActive = snapshot && snapshot.activeBatch ? snapshot.activeBatch : null;
+    var archive = Array.isArray(snapshot?.batches) ? snapshot.batches : [];
+    var merged = new Map();
+    for (var batch of archive.concat(store.batches)) {
+      if (batch?.id && !merged.has(batch.id)) merged.set(batch.id, batch);
+    }
+    store.batches = Array.from(merged.values()).sort((a,b) => Number(b.targetIssue) - Number(a.targetIssue));
     if (snapshotActive) {
       var exists = store.batches.some(function (batch) { return batch.id === snapshotActive.id; });
       if (!exists) store.batches.unshift(snapshotActive);
@@ -365,7 +387,7 @@
           body = null;
         }
       }
-      return loadBundle().then(function (bundle) {
+      return loadBundle(match[0] === '/api/overview' && params.has('force')).then(function (bundle) {
         var response = route(bundle, match[0], params, method, body);
         return response || fail('静态站不支持该接口：' + match[0], 501);
       });

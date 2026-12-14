@@ -20,7 +20,7 @@ const FRONT_RANGE = 35;
 const BACK_RANGE = 12;
 const MODEL_WINDOW = 150;
 const BACKTEST_ROUNDS = 50;
-const TRAIN_WINDOW = 100;
+const TRAIN_WINDOW = MODEL_WINDOW;
 const MIN_WEIGHT = 0.5;
 const MAX_WEIGHT = 2;
 
@@ -235,11 +235,15 @@ export function analyzeMath(draws) {
   for (const groupIndex of [0, 1]) {
     const range = groupIndex === 0 ? FRONT_RANGE : BACK_RANGE;
     const picks = groupIndex === 0 ? 5 : 2;
-    const scores = MODELS.map((model) => model.fn(usable, range, groupIndex));
+    const scores = MODELS.map((model) => model.fn(usable.slice(0, TRAIN_WINDOW), range, groupIndex));
     const tests = MODELS.map((model) => backtestModel(model.fn, usable, range, groupIndex));
     const baseline = picks / range;
     const lifts = tests.map((test) => test.rate / baseline);
-    const rawWeights = lifts.map((lift) => Math.max(MIN_WEIGHT, Math.min(MAX_WEIGHT, lift)));
+    // 将短期回测的偏差向等权收缩，50 轮观测与 50 轮随机基准各占一半。
+    const rawWeights = lifts.map((lift, i) => {
+      const rounds = tests[i].total / picks;
+      return Math.max(MIN_WEIGHT, Math.min(MAX_WEIGHT, 1 + (lift - 1) * rounds / (rounds + 50)));
+    });
     const sum = rawWeights.reduce((total, value) => total + value, 0) || 1;
     const weights = rawWeights.map((value) => value / sum);
     groups.push({

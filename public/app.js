@@ -21,12 +21,15 @@
   };
 
   const METHODS = {
-    random: { label: '随机灵感', short: '随机', color: 'blue' },
+    random: { label: '随机对照', short: '随机', color: 'blue' },
+    frequency: { label: '平滑频率', short: '频率', color: 'teal' },
+    strata: { label: '分区抽样', short: '分区', color: 'violet' },
+    coverage: { label: '低重叠组合', short: '覆盖', color: 'orange' },
     ai: { label: 'AI 多维集成', short: 'AI', color: 'teal' },
     cosmos: { label: '宇宙通识常量', short: '宇宙', color: 'violet' },
     chaos: { label: '混沌动力学', short: '混沌', color: 'orange' },
     markov: { label: '马尔可夫链', short: '链式', color: 'green' },
-    god: { label: '神之预测', short: '神算', color: 'gold' },
+    god: { label: '形态回测', short: '形态', color: 'gold' },
     math: { label: '数学模型集成', short: '模型', color: 'indigo' },
     // 已下线策略：仅用于历史批次回显，新生成不再可选
     birthday: { label: '生日 + 今日时间（已下线）', short: '生日', color: 'purple', retired: true },
@@ -287,7 +290,7 @@
       const target = Date.parse(node.dataset.countdown);
       if (!Number.isFinite(target)) return;
       const diff = target - now;
-      node.textContent = diff <= 0 ? '已截止' : formatCountdown(diff);
+      node.textContent = diff <= 0 ? (state.overview?.cached ? '待更新' : '已截止') : formatCountdown(diff);
       node.classList.toggle('is-soon', diff > 0 && diff < 10 * 60 * 1000);
     });
   }
@@ -348,7 +351,7 @@
 
     refs.heroCard.innerHTML = `
       <div class="hero-card-top">
-        <span class="badge"><span class="live-dot"></span> ${draw.stale ? '缓存开奖' : '最新开奖'}</span>
+        <span class="badge"><span class="live-dot"></span> ${state.overview?.cached ? '开奖快照' : draw.stale ? '缓存开奖' : '最新开奖'}</span>
         <span class="issue-pill">第 ${escapeHtml(draw.issue)} 期</span>
       </div>
       ${
@@ -730,7 +733,8 @@
       renderOverviewStats();
       renderHero();
       const clock = formatClock(data.updatedAt);
-      if (data.stale) setSync('error', `缓存数据 ${clock}`);
+      if (data.cached) setSync('ok', `快照 ${shortDate(data.game.drawDate)}`);
+      else if (data.stale) setSync('error', `缓存数据 ${clock}`);
       else setSync('ok', `已同步 ${clock}`);
       if (previousIssue && data.game?.issue && previousIssue !== data.game.issue) {
         loadAnalysis(state.analysisLimit, { force: true, silent: true });
@@ -776,7 +780,7 @@
       state.analysisFetchedAt = new Date();
       renderQuickStats();
       if (state.view === 'trend') renderTrend();
-      refs.trendUpdated.textContent = `近 ${actual} 期 · 更新于 ${formatClock(state.analysisFetchedAt)}`;
+      refs.trendUpdated.textContent = `近 ${actual} 期 · 截至 ${state.analysis.draws?.[0]?.issue || '—'} 期${state.analysis.stale ? ' · 缓存' : ''}`;
       return data;
     } catch (error) {
       if (token === state.analysisToken) refs.trendUpdated.textContent = '走势加载失败';
@@ -791,7 +795,7 @@
       loadAnalysis(state.analysisLimit, { force: manual, silent: !manual }),
     ]);
     if (state.history.loaded && state.history.page === 1 && !state.history.search) loadHistory();
-    if (manual || !state.prediction.loaded) loadPredictions({ silent: true });
+    if (manual || !state.prediction.loaded) await loadPredictions({ silent: !manual });
   }
 
   function renderTrendInsights() {
@@ -1068,7 +1072,7 @@
     refs.chartZone.innerHTML = zoneChart(stats.zones);
     refs.chartOmission.innerHTML = omissionChart(stats);
     refs.chartMatrix.innerHTML = matrixChart(state.analysis.draws);
-    refs.trendUpdated.textContent = `近 ${state.analysis.limit} 期 · 更新于 ${formatClock(state.analysisFetchedAt)}`;
+    refs.trendUpdated.textContent = `近 ${state.analysis.limit} 期 · 截至 ${state.analysis.draws?.[0]?.issue || '—'} 期${state.analysis.stale ? ' · 缓存' : ''}`;
   }
 
   /* ---------- 预测批次：存档 / 开奖结算 ---------- */
@@ -1156,7 +1160,7 @@
         <span class="status-icon">◷</span>
         <div class="status-copy">
           <strong>第 ${escapeHtml(batch.targetIssue)} 期号码已存档</strong>
-          <p>本期号码已锁定并写入本地存档，不再变动。开奖后会自动核对命中号码与中奖等级。</p>
+          <p>${Date.parse(batch.targetDrawAt) < Date.now() ? '预计开奖时间已过，等待数据更新。' : '号码已锁定，开奖数据更新后自动核对。'}</p>
         </div>
         <div class="status-meta">
           <span>预计开奖</span>
@@ -1188,12 +1192,18 @@
     const batch = currentBatch();
     const results = state.prediction.results;
 
+    const distinct = key => new Set(results.flatMap(row => row[key])).size;
+    $('#batchStrip').innerHTML = results.length ? `
+      <div><span>号码版本</span><b>${batch.seed === 'v3' ? 'V3' : '历史版'}</b></div>
+      <div><span>前区覆盖</span><b>${distinct('front')} <small>/ 35</small></b></div>
+      <div><span>后区覆盖</span><b>${distinct('back')} <small>/ 12</small></b></div>
+      <div><span>开奖命中</span><b>${batch.status === 'settled' ? batch.winCount + ' 组中奖' : '待核对'}</b></div>` : '';
     if (!results.length) {
       refs.predictResults.innerHTML = `
         <div class="predict-placeholder">
           <span class="placeholder-orbit"><span></span><span></span><span></span></span>
           <strong>等待自动生成</strong>
-          <p>开奖结果入库后，系统会自动生成下一期号码，并根据各策略历史中奖表现调整权重。</p>
+          <p>开奖结果入库后，系统会自动生成下一期号码。</p>
         </div>`;
       refs.predictSummary.textContent = '等待生成';
       return;
@@ -1210,18 +1220,7 @@
     }`;
     $('#backToActiveBtn', refs.predictSummary)?.addEventListener('click', () => {
       const active = state.prediction.activeBatch || state.prediction.batches[0] || null;
-      applyPredictionState(
-        {
-          activeBatch: active,
-          batches: state.prediction.batches,
-          latestIssue: state.prediction.latestIssue,
-          nextIssue: state.prediction.nextIssue,
-          nextDrawAt: state.prediction.nextDrawAt,
-        },
-        active?.id,
-      );
-      renderPredictStatus();
-      renderPredictions();
+      if (active) openBatch(active.id);
     });
 
     refs.predictResults.innerHTML = results
@@ -1263,7 +1262,7 @@
             <span>跨度 <b>${result.features?.span ?? '—'}</b></span>
           </div>
           ${resultLine}
-          <p class="pred-reason">${escapeHtml(result.reason || '')}</p>
+          <p class="pred-reason">${escapeHtml(batch.seed !== 'v3' && result.method === 'random' ? '旧版随机抽样，含形态筛选' : result.reason || '')}</p>
           <button class="text-btn" type="button" data-copy-index="${index}">复制这组</button>
         </article>`;
       })
@@ -1329,7 +1328,7 @@
           )
           .join('');
         return `<article class="god-pick" style="--i:${index}">
-          <div class="god-pick-head"><span>第 ${index + 1} 组</span><span>和值 ${pick.features?.sum ?? '—'} · 跨度 ${pick.features?.span ?? '—'}</span></div>
+          <div class="god-pick-head"><span>模拟 ${index + 1} 组</span><span>和值 ${pick.features?.sum ?? '—'} · 跨度 ${pick.features?.span ?? '—'}</span></div>
           <div class="pred-row"><span>前区</span><div class="balls">${frontHtml}</div></div>
           <div class="pred-row"><span>后区</span><div class="balls">${backHtml}</div></div>
           <div class="god-rules">${rules || '<span class="god-rule">暂无经检验有效的规律，本组按势能采样</span>'}</div>
@@ -1375,7 +1374,7 @@
     const pick = (math.numbers || [])[0];
     refs.mathNumbers.innerHTML = pick
       ? `<article class="god-pick">
-          <div class="god-pick-head"><span>第 7 组 · 模型融合</span><span>主导 ${escapeHtml(pick.leader || '—')}</span></div>
+          <div class="god-pick-head"><span>模型模拟组合</span><span>主导 ${escapeHtml(pick.leader || '—')}</span></div>
           <div class="pred-row"><span>前区</span><div class="balls">${(pick.front || []).map((n) => ballHtml(pad2(n), 'red', 'sm')).join('')}</div></div>
           <div class="pred-row"><span>后区</span><div class="balls">${(pick.back || []).map((n) => ballHtml(pad2(n), 'blue', 'sm')).join('')}</div></div>
           <div class="god-rules"><span class="god-rule">融合 Top：${(pick.topFront || []).map((n) => pad2(n)).join(' ')} + ${(pick.topBack || []).map((n) => pad2(n)).join(' ')}</span></div>
@@ -1391,7 +1390,6 @@
     }
 
     const rows = batches
-      .slice(0, 12)
       .map((batch) => {
         const settled = batch.status === 'settled';
         const won = settled && batch.winCount > 0;
@@ -1419,7 +1417,7 @@
       </div>
       <p class="predict-history-note">${
         window.__LOTTERY_STATIC__?.enabled
-          ? '存档保存在本浏览器，开奖后自动结算；只保留最近 60 期。'
+          ? '合并展示站点快照和本浏览器记录，按批次编号去重。'
           : '存档保存在本机 <code>data/predictions.json</code>，开奖后自动结算；只保留最近 60 期。'
       }</p>`;
   }
@@ -1440,36 +1438,34 @@
 
   function renderPredictionAnalysis() {
     if (!refs.predictionAnalysis) return;
-    const analysis = state.prediction.analysis;
-    if (!analysis || !Array.isArray(analysis.methods) || !analysis.methods.length) {
-      refs.predictionAnalysis.innerHTML = '<div class="history-empty-note">还没有可统计的已结算预测。</div>';
+    const totals = new Map();
+    for (const batch of state.prediction.batches) {
+      if (batch.status !== 'settled') continue;
+      for (const result of batch.results) {
+        const label = METHODS[result.method]?.label || result.method;
+        const key = (batch.seed === 'v3' ? 'V3 · ' : '旧版 · ') + label;
+        const row = totals.get(key) || { count: 0, front: 0, back: 0, wins: 0 };
+        row.count++;
+        row.front += Number(result.frontHits) || 0;
+        row.back += Number(result.backHits) || 0;
+        if (result.tier) row.wins++;
+        totals.set(key, row);
+      }
+    }
+    if (!totals.size) {
+      refs.predictionAnalysis.textContent = '还没有已结算的存档。';
       return;
     }
-
-    const pct = (value) => `${((Number(value) || 0) * 100).toFixed(1)}%`;
-    const rows = analysis.methods
-      .map((item) => {
-        const width = Math.max(1, Math.min(100, Math.round((Number(item.weight) || 0) * 100)));
-        return `<tr>
-          <td><b>${escapeHtml(item.label || item.key)}</b></td>
-          <td>${Number(item.picks) || 0}</td>
-          <td>${pct(item.frontRate)}</td>
-          <td>${pct(item.backRate)}</td>
-          <td>${pct(item.winRate)}</td>
-          <td><div class="weight-cell"><span class="weight-bar method-${escapeHtml(item.color || 'blue')}"><i style="width:${width}%"></i></span><b>${pct(item.weight)}</b></div></td>
-        </tr>`;
-      })
-      .join('');
-
-    const baseline = analysis.baseline || {};
+    const rows = [...totals].map(([name, row]) => `<tr>
+      <td>${escapeHtml(name)}</td><td>${row.count}</td>
+      <td>${(row.front / row.count).toFixed(2)}</td><td>${(row.back / row.count).toFixed(2)}</td>
+      <td>${row.wins}</td><td>${(100 * row.wins / row.count).toFixed(1)}%</td></tr>`).join('');
     refs.predictionAnalysis.innerHTML = `
-      <div class="table-wrap">
-        <table class="history-table analysis-table">
-          <thead><tr><th>策略</th><th>已结算注数</th><th>前区命中率</th><th>后区命中率</th><th>中奖率</th><th>下期权重</th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </div>
-      <p class="analysis-note">${escapeHtml(analysis.note || '')} · 同期整体基线：前区 ${pct(baseline.frontRate)} / 后区 ${pct(baseline.backRate)} / 中奖 ${pct(baseline.winRate)}</p>`;
+      <div class="table-wrap"><table class="history-table analysis-table">
+        <thead><tr><th>版本与策略</th><th>组数</th><th>平均中前区</th><th>平均中后区</th><th>中奖组数</th><th>中奖占比</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>
+      <p class="analysis-note">均匀随机每组理论平均命中前区 0.71 个、后区 0.33 个。旧版随机组包含形态筛选。样本较少时比例波动较大。</p>`;
   }
 
   function updateLiveClock() {
@@ -1642,7 +1638,10 @@
     if (!['home', 'trend', 'predict'].includes(view)) return;
     state.view = view;
     refs.views.forEach((section) => section.classList.toggle('is-active', section.id === `view-${view}`));
-    refs.navBtns.forEach((button) => button.classList.toggle('active', button.dataset.view === view));
+    refs.navBtns.forEach(button => {
+      button.classList.toggle('active', button.dataset.view === view);
+      button.setAttribute('aria-pressed', String(button.dataset.view === view));
+    });
 
     if (view === 'trend') {
       if (!state.analysis || state.analysis.limit !== state.analysisLimit) {
@@ -1653,7 +1652,7 @@
         loadAnalysis(state.analysisLimit, { force: true, silent: true });
       }
     }
-    if (view === 'predict') loadPredictions({ silent: true });
+    if (view === 'predict' && !state.prediction.loaded) loadPredictions();
     if (scroll) window.scrollTo({ top: 0, behavior: 'smooth' });
     try {
       window.history.replaceState(null, '', `#${view}`);
@@ -1758,9 +1757,7 @@
     const hash = window.location.hash.replace('#', '');
     const initialView = ['trend', 'predict'].includes(hash) ? hash : 'home';
 
-    await refreshAll(true);
-    await loadHistory();
-    if (!state.prediction.loaded) await loadPredictions({ silent: true });
+    await Promise.all([refreshAll(true), loadHistory()]);
     if (initialView !== 'home') switchView(initialView, { scroll: false });
 
     window.setInterval(() => {
@@ -1774,105 +1771,5 @@
   init().catch((error) => {
     console.error(error);
     showToast('页面初始化失败，请刷新重试', 'error');
-  });
-})();
-
-
-/* Neon stage effects: particle field, mouse spotlight, 3D tilt. */
-(() => {
-  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (reduce) return;
-
-  const canvas = document.createElement('canvas');
-  canvas.id = 'fx-canvas';
-  document.body.prepend(canvas);
-  const spot = document.createElement('div');
-  spot.id = 'fx-spotlight';
-  document.body.prepend(spot);
-
-  const ctx = canvas.getContext('2d');
-  let w = 0, h = 0, points = [];
-  const mouse = { x: -9999, y: -9999 };
-  const colors = ['255,59,71', '56,189,248', '255,194,75', '167,139,250'];
-
-  function resize() {
-    const ratio = Math.min(window.devicePixelRatio || 1, 2);
-    w = window.innerWidth; h = window.innerHeight;
-    canvas.width = w * ratio; canvas.height = h * ratio;
-    canvas.style.width = w + 'px'; canvas.style.height = h + 'px';
-    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    const count = Math.min(120, Math.max(55, Math.floor(w * h / 16000)));
-    points = Array.from({ length: count }, (_, i) => ({
-      x: Math.random() * w, y: Math.random() * h,
-      vx: (Math.random() - .5) * .35, vy: (Math.random() - .5) * .35,
-      r: Math.random() * 1.9 + .6,
-      c: colors[i % colors.length],
-      tw: Math.random() * Math.PI * 2,
-    }));
-  }
-
-  function frame(t) {
-    ctx.clearRect(0, 0, w, h);
-    for (const p of points) {
-      p.x += p.vx; p.y += p.vy;
-      if (p.x < -20) p.x = w + 20; if (p.x > w + 20) p.x = -20;
-      if (p.y < -20) p.y = h + 20; if (p.y > h + 20) p.y = -20;
-      const dx = p.x - mouse.x, dy = p.y - mouse.y;
-      const d2 = dx * dx + dy * dy;
-      if (d2 < 26000) { p.x += dx * .012; p.y += dy * .012; }
-      const alpha = .42 + Math.sin(t / 700 + p.tw) * .28;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(${p.c},${alpha})`;
-      ctx.shadowColor = `rgba(${p.c},.9)`;
-      ctx.shadowBlur = 12;
-      ctx.fill();
-      ctx.shadowBlur = 0;
-    }
-    for (let i = 0; i < points.length; i++) {
-      for (let j = i + 1; j < points.length; j++) {
-        const a = points[i], b = points[j];
-        const dx = a.x - b.x, dy = a.y - b.y;
-        const d2 = dx * dx + dy * dy;
-        if (d2 < 13500) {
-          ctx.beginPath();
-          ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
-          ctx.strokeStyle = `rgba(125,211,252,${(1 - d2 / 13500) * .16})`;
-          ctx.lineWidth = 1;
-          ctx.stroke();
-        }
-      }
-    }
-    requestAnimationFrame(frame);
-  }
-
-  window.addEventListener('resize', resize);
-  window.addEventListener('pointermove', (event) => {
-    mouse.x = event.clientX; mouse.y = event.clientY;
-    spot.style.setProperty('--mx', event.clientX + 'px');
-    spot.style.setProperty('--my', event.clientY + 'px');
-  }, { passive: true });
-  resize();
-  requestAnimationFrame(frame);
-
-  const tiltSelector = '.prediction-card, .hero-card, .quick-stat, .insight-card';
-  document.addEventListener('pointermove', (event) => {
-    const card = event.target.closest(tiltSelector);
-    document.querySelectorAll(tiltSelector).forEach((el) => {
-      if (el !== card && el.dataset.tilted) {
-        el.style.transform = '';
-        delete el.dataset.tilted;
-      }
-    });
-    if (!card || window.innerWidth < 760) return;
-    const rect = card.getBoundingClientRect();
-    const x = (event.clientX - rect.left) / rect.width - .5;
-    const y = (event.clientY - rect.top) / rect.height - .5;
-    card.dataset.tilted = '1';
-    card.style.transform =
-      `perspective(900px) rotateX(${(-y * 7).toFixed(2)}deg) rotateY(${(x * 9).toFixed(2)}deg) translateY(-5px) scale(1.012)`;
-  }, { passive: true });
-  document.addEventListener('pointerleave', () => {
-    document.querySelectorAll(tiltSelector).forEach((el) => { el.style.transform = ''; });
   });
 })();

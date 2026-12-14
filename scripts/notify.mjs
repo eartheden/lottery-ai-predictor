@@ -70,14 +70,17 @@ const DLT_TIERS = {
 };
 const TIER_ORDER = ['一等奖', '二等奖', '三等奖', '四等奖', '五等奖', '六等奖', '七等奖'];
 const METHOD_LABELS = {
+  frequency: '平滑频率',
+  strata: '分区抽样',
+  coverage: '低重叠组合',
   ai: 'AI 多维集成',
   cosmos: '宇宙通识常量',
   chaos: '混沌动力学',
   markov: '马尔可夫链',
-  god: '神之预测',
+  god: '形态回测',
   math: '数学模型集成',
   birthday: '生日 + 今日时间',
-  random: '随机灵感',
+  random: '随机对照',
   history: '历史热度（已下线）',
   omission: '遗漏回补（已下线）',
 };

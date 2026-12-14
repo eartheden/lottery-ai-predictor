@@ -14,12 +14,12 @@ import { analyzeGod, godPickForIssue } from './god-engine.mjs';
 import { analyzeMath, mathPickForIssue } from './math-engine.mjs';
 
 export const METHODS = [
-  { key: 'random', label: '随机灵感', short: '随机', color: 'blue' },
-  { key: 'ai', label: 'AI 多维集成', short: 'AI', color: 'teal' },
-  { key: 'cosmos', label: '宇宙通识常量', short: '宇宙', color: 'violet' },
-  { key: 'chaos', label: '混沌动力学', short: '混沌', color: 'orange' },
+  { key: 'random', label: '随机对照', short: '随机', color: 'blue' },
+  { key: 'frequency', label: '平滑频率', short: '频率', color: 'teal' },
+  { key: 'strata', label: '分区抽样', short: '分区', color: 'violet' },
+  { key: 'coverage', label: '低重叠组合', short: '覆盖', color: 'orange' },
   { key: 'markov', label: '马尔可夫链', short: '链式', color: 'green' },
-  { key: 'god', label: '神之预测', short: '神算', color: 'gold' },
+  { key: 'god', label: '形态回测', short: '形态', color: 'gold' },
   { key: 'math', label: '数学模型集成', short: '模型', color: 'indigo' },
 ];
 
@@ -30,23 +30,6 @@ const METHOD_MAP = new Map(METHODS.map((item) => [item.key, item]));
 const MIN_WEIGHT = 0.08;
 const ANALYSIS_WINDOW = 30;
 const DECAY_DAYS = 45;
-
-// 常量数字流：只取足够长的一段，位置计算用模，过长没有额外意义
-const UNIVERSAL_CONSTANTS = [
-  { name: 'π', digits: '31415926535897932384626433832795028841971693993751058209749445923078164062862089986280348253421170679' },
-  { name: 'e', digits: '27182818284590452353602874713526624977572470936999595749669676277240766303535475945713821785251664274' },
-  { name: 'φ', digits: '16180339887498948482045868343656381177203091798057628621354486227052604628189024497072072041893911374' },
-  { name: '√2', digits: '14142135623730950488016887242096980785696718753769480731766797387994835492414813996884313426642979858' },
-  { name: 'α⁻¹', digits: '137035999084' },
-  { name: 'c', digits: '299792458' },
-  { name: 'h', digits: '662607015' },
-  { name: 'Nₐ', digits: '602214076' },
-  { name: 'G', digits: '667430' },
-  { name: 'k_B', digits: '1380649' },
-  { name: 'qₑ', digits: '1602176634' },
-];
-const FIB_SET = new Set([1, 2, 3, 5, 8, 13, 21, 34]);
-const PRIME_SET = new Set([2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31]);
 
 export function methodLabel(key) {
   return METHOD_MAP.get(key)?.label || '号码';
@@ -137,45 +120,6 @@ function computeFeatures(front, back) {
   };
 }
 
-function constantScoreFor(range, offsetBase, salt) {
-  const scores = [];
-  for (let n = 1; n <= range; n += 1) {
-    let total = 0;
-    for (let c = 0; c < UNIVERSAL_CONSTANTS.length; c += 1) {
-      const stream = UNIVERSAL_CONSTANTS[c].digits;
-      const pos = (offsetBase + n * 7 + c * 13 + salt * 29) % stream.length;
-      total += Number(stream[pos]) / 9;
-    }
-    scores.push({ value: n, score: total / UNIVERSAL_CONSTANTS.length });
-  }
-  return scores;
-}
-
-function chaosScoreFor(range, x0, r) {
-  let x = Number.isFinite(x0) ? ((x0 % 1) + 1) % 1 : 0.6180339887;
-  if (x === 0) x = 0.6180339887;
-  const buckets = new Map();
-  for (let i = 0; i < 720; i += 1) {
-    x = r * x * (1 - x);
-    if (x <= 0 || x >= 1 || !Number.isFinite(x)) {
-      x = (x * 7919 + 0.123456) % 1;
-      if (x <= 0) x = 0.4142135623;
-    }
-    const value = Math.min(range, 1 + Math.floor(x * range));
-    buckets.set(value, (buckets.get(value) || 0) + 1);
-  }
-  const maxCount = Math.max(...buckets.values()) || 1;
-  return Array.from({ length: range }, (_, i) => ({
-    value: i + 1,
-    score: (buckets.get(i + 1) || 0) / maxCount,
-  }));
-}
-
-function normalizeScores(scores) {
-  const max = Math.max(...scores.map((item) => item.score)) || 1;
-  return scores.map((item) => ({ value: item.value, score: item.score / max }));
-}
-
 function frontBack(draws) {
   const draw = draws[0];
   if (!draw?.groups) return { front: [], back: [] };
@@ -206,80 +150,6 @@ function markovTransitions(draws) {
     }
   }
   return { front, back };
-}
-
-function buildAIDimensions(draws, issueBase, salt, index) {
-  const last = frontBack(draws);
-  const recent = new Map();
-  for (const draw of draws.slice(0, 10)) {
-    for (const n of (draw.groups?.[0]?.balls || []).map(Number)) {
-      recent.set(n, (recent.get(n) || 0) + 1);
-    }
-  }
-  const { front: transF, back: transB } = markovTransitions(draws);
-  const markovScore = [];
-  const neighborScore = [];
-  for (let n = 1; n <= 35; n += 1) {
-    let transition = 0;
-    let neighbor = 0;
-    for (const p of last.front) {
-      transition += transF.get(p)?.get(n) || 0;
-      const gap = Math.abs(n - p);
-      if (gap === 1) neighbor += 1;
-      else if (gap === 2) neighbor += 0.45;
-    }
-    markovScore.push({ value: n, score: transition });
-    neighborScore.push({ value: n, score: neighbor });
-  }
-  const x0 =
-    (((last.front.reduce((total, n) => total + n, 0) + issueBase * 7 + index * 3) % 1000) / 1000) + 0.05;
-
-  const dimsFront = {
-    近10期热度: normalizeScores(
-      Array.from({ length: 35 }, (_, i) => ({ value: i + 1, score: recent.get(i + 1) || 0 })),
-    ),
-    马尔可夫转移: normalizeScores(markovScore),
-    邻号引力: normalizeScores(neighborScore),
-    混沌轨迹: normalizeScores(chaosScoreFor(35, x0, 3.987)),
-    宇宙常量: normalizeScores(constantScoreFor(35, issueBase * 11, salt)),
-  };
-  const backMarkov = [];
-  for (let n = 1; n <= 12; n += 1) {
-    let total = 0;
-    for (const p of last.back) total += transB.get(p)?.get(n) || 0;
-    backMarkov.push({ value: n, score: total });
-  }
-  const dimsBack = {
-    马尔可夫转移: normalizeScores(backMarkov),
-    混沌轨迹: normalizeScores(chaosScoreFor(12, x0 * 1.618, 3.923)),
-    宇宙常量: normalizeScores(constantScoreFor(12, issueBase * 17, salt)),
-  };
-  return { dimsFront, dimsBack, transF, transB, last };
-}
-
-function combineDims(dims, weights, random) {
-  const values = dims[Object.keys(dims)[0]] || [];
-  return values.map(({ value }) => {
-    let total = 0;
-    for (const [name, weight] of Object.entries(weights)) {
-      const hit = dims[name]?.find((item) => item.value === value);
-      total += weight * (hit ? hit.score : 0);
-    }
-    return { value, score: total * (0.72 + random() * 0.56) };
-  });
-}
-
-function topDimLabels(dims, weights, front, count = 2) {
-  return Object.entries(weights)
-    .map(([name, weight]) => ({
-      name,
-      total: (dims[name] || [])
-        .filter((item) => front.includes(item.value))
-        .reduce((sum, item) => sum + weight * item.score, 0),
-    }))
-    .sort((a, b) => b.total - a.total)
-    .slice(0, count)
-    .map((item) => item.name);
 }
 
 /* ============================================================
@@ -436,7 +306,7 @@ export function allocateByWeight(weights, count = PICK_COUNT) {
 }
 
 function candidateFor(method, context, random) {
-  const { draws, issueBase, salt, index, weight, god, math, targetIssue } = context;
+  const { draws, issueBase, index, god, math, targetIssue } = context;
   const last = frontBack(draws);
   let front = [];
   let back = [];
@@ -447,7 +317,7 @@ function candidateFor(method, context, random) {
     if (!god) {
       front = sampleUniform(random, 1, 35, 5);
       back = sampleUniform(random, 1, 12, 2);
-      return { front, back, extra: '历史样本不足，神之预测退化为随机采样', rules: [] };
+      return { front, back, extra: '历史样本不足，形态回测退化为随机采样', rules: [] };
     }
     const group = godPickForIssue(god, targetIssue || String(issueBase + 1), index);
     rules = group.satisfied.map((item) => ({
@@ -483,59 +353,47 @@ function candidateFor(method, context, random) {
   }
 
   if (method === 'random') {
-    for (let attempt = 0; attempt < 60; attempt += 1) {
-      front = sampleUniform(random, 1, 35, 5);
-      back = sampleUniform(random, 1, 12, 2);
-      if (isPlausible(front)) break;
-    }
-    return { front, back, extra: '均匀随机对照 · 期号种子可复现' };
+    // 对照组不得做和值、奇偶或跨度筛选。
+    return { front: sampleUniform(random, 1, 35, 5), back: sampleUniform(random, 1, 12, 2),
+      extra: '全范围随机抽取，不限制号码形态' };
   }
 
-  if (method === 'ai') {
-    const { dimsFront, dimsBack } = buildAIDimensions(draws, issueBase, salt, index);
-    const weightsFront = { 近10期热度: 0.24, 马尔可夫转移: 0.24, 邻号引力: 0.12, 混沌轨迹: 0.18, 宇宙常量: 0.22 };
-    const weightsBack = { 马尔可夫转移: 0.38, 混沌轨迹: 0.28, 宇宙常量: 0.34 };
-    const combinedFront = combineDims(dimsFront, weightsFront, random);
-    const combinedBack = combineDims(dimsBack, weightsBack, random);
-    for (let attempt = 0; attempt < 60; attempt += 1) {
-      front = weightedSample(combinedFront, 5, (item) => 1 + item.score * 6, random);
-      back = weightedSample(combinedBack, 2, (item) => 1 + item.score * 6, random);
-      if (isPlausible(front) && back.length === 2) break;
+  if (method === 'frequency') {
+    function sample(group, range, count) {
+      // 以 50 期均匀分布作为先验，避免短窗口零频号码被排除。
+      const pool = Array.from({ length: range }, (_, i) => ({ value: i + 1, hits: 50 * count / range }));
+      for (const draw of draws) {
+        for (const n of draw.groups[group].balls) pool[Number(n) - 1].hits++;
+      }
+      return weightedSample(pool, count, item => item.hits, random);
     }
-    const leaders = topDimLabels(dimsFront, weightsFront, front, 2);
-    return { front, back, extra: `五维势能加权（主导维度 ${leaders.join(' / ')}）` };
+    return { front: sample(0, 35, 5), back: sample(1, 12, 2),
+      extra: `近 ${draws.length} 期频率与 50 期均匀先验加权` };
   }
 
-  if (method === 'cosmos') {
-    const offsetBase = (issueBase * 11 + salt * 7) % 200;
-    for (let attempt = 0; attempt < 60; attempt += 1) {
-      const cosmicFront = constantScoreFor(35, offsetBase + attempt * 3, salt).map((item) => {
-        let score = item.score;
-        if (FIB_SET.has(item.value)) score *= 1.618;
-        if (PRIME_SET.has(item.value)) score *= 1.375;
-        return { value: item.value, score };
-      });
-      const cosmicBack = constantScoreFor(12, offsetBase + attempt * 3 + 5, salt);
-      front = weightedSample(cosmicFront, 5, (item) => 0.4 + item.score * 4.5, random);
-      back = weightedSample(cosmicBack, 2, (item) => 0.4 + item.score * 4.5, random);
-      if (isPlausible(front) && back.length === 2) break;
-    }
-    return { front, back, extra: '11 个宇宙常量数字流映射，斐波那契数 ×φ、素数 ×α⁻¹ 加权' };
+  if (method === 'strata') {
+    const sample = (width, count) => Array.from({ length: count }, (_, i) =>
+      i * width + 1 + Math.floor(random() * width));
+    return { front: sample(7, 5), back: sample(6, 2), extra: '前区每 7 个号、后区每 6 个号各抽一个' };
   }
 
-  if (method === 'chaos') {
-    const x0 = (((last.front.reduce((total, n) => total + n, 37) * (1 + index) + issueBase * 13) % 997) + 7) / 1007;
-    for (let attempt = 0; attempt < 60; attempt += 1) {
-      const chaosFront = chaosScoreFor(35, x0 + attempt * 0.013, 3.9 + (attempt % 10) * 0.01);
-      const chaosBack = chaosScoreFor(12, x0 * 1.414 + attempt * 0.017, 3.85);
-      front = weightedSample(chaosFront, 5, (item) => 0.3 + item.score * 5, random);
-      back = weightedSample(chaosBack, 2, (item) => 0.3 + item.score * 5, random);
-      if (isPlausible(front) && back.length === 2) break;
+  if (method === 'coverage') {
+    function leastUsed(key, range, count) {
+      const uses = Array(range + 1).fill(0);
+      for (const row of context.results) for (const n of row[key]) uses[n]++;
+      // 先洗牌打破同频并列，再优先选择其他六组中出现最少的号。
+      const pool = Array.from({ length: range }, (_, i) => i + 1);
+      for (let i = range - 1; i > 0; i--) {
+        const j = Math.floor(random() * (i + 1));
+        [pool[i], pool[j]] = [pool[j], pool[i]];
+      }
+      return pool.sort((a,b) => uses[a] - uses[b]).slice(0, count).sort((a,b) => a-b);
     }
-    return { front, back, extra: `logistic 映射 720 步轨迹落桶初值 x₀=${x0.toFixed(4)}` };
+    return { front: leastUsed('front', 35, 5), back: leastUsed('back', 12, 2),
+      extra: '优先补充其余六组中未出现或使用较少的号码' };
   }
 
-  const { transF, transB } = buildAIDimensions(draws, issueBase, salt, index);
+  const { front: transF, back: transB } = markovTransitions(draws);
   if (!last.front.length) {
     for (let attempt = 0; attempt < 60; attempt += 1) {
       front = sampleUniform(random, 1, 35, 5);
@@ -570,7 +428,7 @@ function candidateFor(method, context, random) {
 
 /**
  * 生成下一期自动预测批次。
- * 同一期号 + 同一份权重会得到完全相同的号码，避免重复刷新时"换号"。
+ * 同一期号 + 同一份历史会得到完全相同的号码，避免重复刷新时"换号"。
  */
 export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssue, targetDrawAt, godDraws, now = new Date() }) {
   if (!Array.isArray(draws) || !draws.length) throw new Error('缺少开奖历史，无法生成预测');
@@ -578,28 +436,40 @@ export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssu
     throw new Error('期号格式不正确');
   }
 
-  // 每策略固定 1 组：7 种策略正好 7 组。种子固定为策略列表，
-  // 这样战绩（权重）变化不会改变同一期的号码，权重只用于分析与展示。
-  const fingerprint = METHODS.map((item) => item.key).join(',');
-  const random = mulberry32(hashString(`${targetIssue}|${fingerprint}`));
-  const issueBase = Number(targetIssue) || 0;
-  const salt = (hashString(fingerprint) % 9000) + 1;
+  const history = godDraws?.length ? godDraws : draws;
+  for (const list of new Set([draws, history])) {
+    if (String(list[0].issue) !== String(baseIssue) || Number(baseIssue) >= Number(targetIssue)) {
+      throw new Error('历史数据与预测期号不匹配');
+    }
+    for (const [i, draw] of list.entries()) {
+      if (!/^\d{5,7}$/.test(draw.issue) || (i && Number(draw.issue) >= Number(list[i - 1].issue))) {
+        throw new Error('历史期号必须严格降序');
+      }
+      for (const [group, count, max] of [[0,5,35],[1,2,12]]) {
+        const balls = draw.groups?.[group]?.balls?.map(Number) || [];
+        if (balls.length !== count || new Set(balls).size !== count ||
+            balls.some(n => !Number.isInteger(n) || n < 1 || n > max)) throw new Error('历史号码异常');
+      }
+    }
+  }
+  draws = draws.slice(0, 100);
+  const issueBase = Number(targetIssue);
   const allocation = METHODS.map((item) => ({ key: item.key, count: 1 }));
 
-  // 神之预测与数学模型各做一次长历史分析，7 组采样复用同一份结果
+  // 形态回测与数学模型各做一次长历史分析，7 组采样复用同一份结果
   let god = null;
-  if (allocation.some((slot) => slot.key === 'god')) {
+  if (history.length >= 40 && allocation.some((slot) => slot.key === 'god')) {
     try {
       // 规律挖掘独立用长历史；其他策略仍按原有 100 期窗口
-      god = analyzeGod(godDraws?.length ? godDraws : draws, { now });
+      god = analyzeGod(history, { now });
     } catch (error) {
       console.warn('[god] 规律挖掘失败，退化为随机采样:', error.message);
     }
   }
   let math = null;
-  if (allocation.some((slot) => slot.key === 'math')) {
+  if (history.length >= 40 && allocation.some((slot) => slot.key === 'math')) {
     try {
-      math = analyzeMath(godDraws?.length ? godDraws : draws);
+      math = analyzeMath(history);
     } catch (error) {
       console.warn('[math] 模型分析失败，退化为随机采样:', error.message);
     }
@@ -607,43 +477,27 @@ export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssu
 
   const results = [];
   const seen = new Set();
-  let index = 0;
-  for (const slot of allocation) {
-    for (let n = 0; n < slot.count; n += 1) {
-      let candidate = null;
-      let attempts = 0;
-      const keyOf = (item) => `${item.front.join(',')}-${item.back.join(',')}`;
-      while (attempts < 80) {
-        candidate = candidateFor(slot.key, { draws, issueBase, salt, index, god, math, targetIssue }, random);
-        if (!seen.has(keyOf(candidate))) break;
-        attempts += 1;
-        index += 1;
-      }
-      if (!candidate || seen.has(keyOf(candidate))) {
-        for (let guard = 0; guard < 200; guard += 1) {
-          const fallback = {
-            front: sampleUniform(random, 1, 35, 5),
-            back: sampleUniform(random, 1, 12, 2),
-            extra: '去重兜底采样',
-          };
-          if (!seen.has(keyOf(fallback))) {
-            candidate = fallback;
-            break;
-          }
-        }
-      }
-      if (!candidate) throw new Error('生成唯一号码失败');
-      seen.add(keyOf(candidate));
-      results.push({
-        front: candidate.front,
-        back: candidate.back,
-        method: slot.key,
-        reason: `固定配额 1 组 · ${candidate.extra}`,
-        features: computeFeatures(candidate.front, candidate.back),
-        ...(candidate.rules ? { rules: candidate.rules } : {}),
-      });
-      index += 1;
+  const order = allocation.filter(slot => slot.key !== 'coverage').concat({ key: 'coverage' });
+  for (const { key } of order) {
+    const random = mulberry32(hashString(`v3|${targetIssue}|${key}`));
+    let candidate;
+    for (let index = 0; index < 100; index++) {
+      const item = index < 80
+        ? candidateFor(key, { draws, issueBase, index, god, math, targetIssue, results }, random)
+        : candidateFor('random', {}, random);
+      const signature = item.front.join(',') + '-' + item.back.join(',');
+      if (seen.has(signature)) continue;
+      seen.add(signature);
+      candidate = item;
+      if (index >= 80) candidate.extra = '组合重复，改用随机抽样';
+      break;
     }
+    if (!candidate) throw new Error('生成唯一号码失败');
+    results.push({
+      front: candidate.front, back: candidate.back, method: key, reason: candidate.extra,
+      features: computeFeatures(candidate.front, candidate.back),
+      ...(candidate.rules ? { rules: candidate.rules } : {}),
+    });
   }
 
   const usedMethods = allocation.map((item) => item.key);
@@ -656,9 +510,9 @@ export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssu
     status: 'pending',
     auto: true,
     methods: usedMethods,
-    seed: '',
-    analysisLimit: 100,
-    results,
+    seed: 'v3',
+    analysisLimit: draws.length,
+    results: usedMethods.map(key => results.find(row => row.method === key)),
     winCount: 0,
     bestTier: null,
     draw: null,

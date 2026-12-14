@@ -52,9 +52,9 @@
         <section class="hero">
           <div class="hero-copy">
             <div class="eyebrow"><span class="pulse-dot"></span> 超级大乐透 · 官方数据同步</div>
-            <h1>大乐透<br /><span>开奖 · 走势 · 选号</span></h1>
+            <h1>大乐透<span>开奖数据中心</span></h1>
             <p class="hero-desc">
-              最新开奖、奖池销量、历史走势与多策略参考号码，一屏看清。数据来自中国体彩网，预测仅供娱乐。
+              查看开奖号码、核对手中号码，或对比不同周期的走势。数据来自中国体彩网。
             </p>
             <div class="hero-actions">
               <button class="btn btn-primary" id="heroRefresh" type="button">
@@ -166,10 +166,10 @@
 
             <div class="panel side-cta">
               <span class="side-cta-kicker">NEXT DRAW LAB</span>
-              <h3>下期号码，换个思路</h3>
-              <p>用宇宙常量、AI 多维集成、混沌与马尔可夫生成多组号码，仅作选号灵感。</p>
+              <h3>七组号码覆盖了多少个号？</h3>
+              <p>查看每批前后区覆盖范围，开奖后逐组核对命中情况。</p>
               <div class="side-cta-chips">
-                <span>AI 多维集成</span><span>宇宙常量</span><span>混沌 · 马尔可夫</span>
+                <span>号码覆盖</span><span>历史核对</span><span>随机对照</span>
               </div>
               <button class="btn btn-ghost small" type="button" data-view-link="predict">查看自动预测 <span>→</span></button>
             </div>
@@ -179,7 +179,7 @@
         <section class="predict-banner">
           <div>
             <div class="section-kicker">TREND → NUMBERS</div>
-            <h2>历史走势不止能看，也能变成选号参考</h2>
+            <h2>从单期号码看到长期分布</h2>
             <p>近 100 期频率、遗漏、和值、奇偶、大小、区间与号码矩阵，全部可视化。</p>
           </div>
           <div class="predict-banner-actions">
@@ -302,28 +302,13 @@
           <div>
             <div class="section-kicker">NEXT DRAW LAB</div>
             <h1>下期预测</h1>
-            <p>7 种策略各生成 1 组，开奖后自动核对命中与奖级。</p>
+            <p>开奖后自动核对。历史数据无法预测独立随机开奖，号码仅供娱乐。</p>
           </div>
           <div class="live-clock" id="predictTime">—</div>
         </div>
 
         <div class="predict-layout">
-          <aside class="panel predict-controls">
-            <div class="control-block">
-              <div class="control-label"><span>自动生成</span><em>开奖后触发</em></div>
-              <p class="auto-note">每期开奖结果入库后，系统自动生成下一期 7 组号码——7 种策略各 1 组。中奖分析仍统计各策略表现并展示权重，供人工参考，不再影响组数分配。</p>
-            </div>
-            <div class="control-block">
-              <div class="control-label"><span>策略池</span><em>生日预测已移除</em></div>
-              <div class="auto-method-list">
-                <span>随机灵感</span><span>AI 多维集成</span><span>宇宙常量</span><span>混沌动力学</span><span>马尔可夫链</span><span>神之预测</span><span>数学模型集成</span>
-              </div>
-            </div>
-            <p class="predict-disclaimer">
-              彩票开奖是独立随机事件，任何走势与策略组合都不能提高中奖概率。以下号码仅作娱乐参考，请理性购彩。
-            </p>
-          </aside>
-
+          <div class="batch-strip" id="batchStrip" aria-live="polite"></div>
           <div class="predict-main">
             <div class="predict-results-head">
               <div>
@@ -347,34 +332,25 @@
           </div>
         </div>
 
-        <div class="panel predict-god" id="godPanel">
+        <div class="panel predict-analysis" id="simulation">
           <div class="explainer-head">
-            <div><div class="section-kicker">GOD ENGINE</div><h3>神之预测 · 规律反推</h3></div>
-            <span>目标 <b id="godTarget">—</b> · 历史挖掘 · 留出回测</span>
+            <div><div class="section-kicker">V3 · BACKTEST</div><h3>240 期滚动模拟</h3></div>
+            <span>25053 至 26142 期 · 每版 1,680 组</span>
           </div>
-          <p class="god-intro">每条规律只用当期之前的数据定形态，回测命中率还要过单尾二项检验与 Bonferroni 校正（α=0.05/9）才会参与反推。若无规律通过，说明历史形态不足以支持外推，号码退化为势能采样。彩票是独立随机事件，仅供娱乐参考。</p>
-          <div class="god-body">
-            <div class="god-patterns" id="godPatterns"></div>
-            <div class="god-numbers" id="godNumbers"></div>
+          <div class="table-wrap">
+            <table class="history-table">
+              <thead><tr><th>版本</th><th>前区平均覆盖</th><th>后区平均覆盖</th><th>前区命中总数</th><th>后区命中总数</th></tr></thead>
+              <tbody><tr><td>旧版</td><td>23.11</td><td>8.59</td><td>1,195</td><td>591</td></tr>
+              <tr><td>新版 V3</td><td>25.98</td><td>9.98</td><td>1,191</td><td>559</td></tr></tbody>
+            </table>
           </div>
-        </div>
-
-        <div class="panel predict-god predict-math" id="mathPanel">
-          <div class="explainer-head">
-            <div><div class="section-kicker">MATH ENGINE</div><h3>数学模型集成 · 第七组</h3></div>
-            <span>目标 <b id="mathTarget">—</b> · 五模型融合 · 滚动回测</span>
-          </div>
-          <p class="god-intro">五种数学模型各自从历史开奖给号码打分，用滚动回测决定融合权重，再按融合分数推测一组号码。模型只刻画历史统计特征，不代表未来可预测。</p>
-          <div class="god-body">
-            <div class="god-patterns" id="mathModels"></div>
-            <div class="god-numbers" id="mathNumbers"></div>
-          </div>
+          <p class="analysis-note">每轮仅使用目标期之前的开奖。覆盖按每期七组内的不同号码计，命中按组累计。新版覆盖更广，样本内命中数略低。开奖相互独立，模拟结果不能证明中奖概率提高。</p>
         </div>
 
         <div class="panel predict-analysis">
           <div class="explainer-head">
             <div><div class="section-kicker">WIN ANALYSIS</div><h3>策略中奖分析</h3></div>
-            <span>基于已结算预测 · 时间衰减加权</span>
+            <span>仅统计已结算存档 · 含历史版本</span>
           </div>
           <div class="predict-analysis-body" id="predictionAnalysis">
             <div class="history-empty-note">还没有可统计的已结算预测。</div>
@@ -391,19 +367,46 @@
           </div>
         </div>
 
+        <details class="model-details">
+          <summary>查看形态和数学模型的回测细节</summary>
+        <div class="panel predict-god" id="godPanel">
+          <div class="explainer-head">
+            <div><div class="section-kicker">PATTERN TEST</div><h3>形态回测 · 独立模拟</h3></div>
+            <span>目标 <b id="godTarget">—</b> · 历史挖掘 · 留出回测</span>
+          </div>
+          <p class="god-intro">每条规律只用当期之前的数据定形态，回测命中率还要过单尾二项检验与 Bonferroni 校正（α=0.05/9）才会参与反推。若无规律通过，说明历史形态不足以支持外推，号码退化为势能采样。彩票是独立随机事件，仅供娱乐参考。</p>
+          <div class="god-body">
+            <div class="god-patterns" id="godPatterns"></div>
+            <div class="god-numbers" id="godNumbers"></div>
+          </div>
+        </div>
+
+        <div class="panel predict-god predict-math" id="mathPanel">
+          <div class="explainer-head">
+            <div><div class="section-kicker">MATH ENGINE</div><h3>数学模型 · 独立模拟</h3></div>
+            <span>目标 <b id="mathTarget">—</b> · 五模型融合 · 滚动回测</span>
+          </div>
+          <p class="god-intro">五种数学模型各自从历史开奖给号码打分，用滚动回测决定融合权重，再按融合分数推测一组号码。模型只刻画历史统计特征，不代表未来可预测。</p>
+          <div class="god-body">
+            <div class="god-patterns" id="mathModels"></div>
+            <div class="god-numbers" id="mathNumbers"></div>
+          </div>
+        </div>
+
+        </details>
         <div class="panel predict-explainer">
           <div class="explainer-head">
-            <div><div class="section-kicker">HOW IT WORKS</div><h3>七种预测思路</h3></div>
-            <span>7 种策略各 1 组 · 权重仅供分析</span>
+            <div><div class="section-kicker">HOW IT WORKS</div><h3>新版七种策略</h3></div>
+            <span>各 1 组 · 已存档号码保持不变</span>
           </div>
           <div class="explainer-grid">
-            <div><b>随机灵感</b><p>期号种子驱动的均匀随机对照组合，避免完全被历史数据束缚，也作为其它策略的基线参照。</p></div>
-            <div><b>AI 多维集成</b><p>把近 10 期趋势、马尔可夫转移、邻号引力、混沌轨迹、宇宙常量 5 个维度各自归一化，按权重合成一张「号码势能表」，再带扰动加权采样。每组号码会标注本次的主导维度和全维势能最高的号码。</p></div>
-            <div><b>宇宙通识常量</b><p>取 π、e、黄金分割 φ、√2、精细结构常数 α⁻¹、光速 c、普朗克常数 h、阿伏伽德罗常数 Nₐ、引力常数 G、玻尔兹曼常数 k_B、元电荷 qₑ 共 11 个常量的有效数字流，按期号偏移逐位映射到号码，并用 ×φ、×α⁻¹ 分别眷顾斐波那契数与素数。</p></div>
-            <div><b>混沌动力学</b><p>用 logistic 映射（r≈3.9，混沌区）迭代 720 步，初值由上一期开奖号码与期号耦合生成，轨迹落桶频率作为号码权重——初值差之毫厘，轨迹谬以千里。</p></div>
+            <div><b>随机对照</b><p>全范围抽样，保留所有奇偶和大小组合。</p></div>
+            <div><b>平滑频率</b><p>近百期频率加入相当于 50 期的均匀先验，降低短期波动的影响。</p></div>
+            <div><b>分区抽样</b><p>前区分成五段，后区分成两段，每段各抽一个号码。</p></div>
+            <div><b>低重叠组合</b><p>优先选择另外六组里出现次数最少的号码。</p></div>
             <div><b>马尔可夫链</b><p>统计相邻两期的号码转移频率，构建「上期开 n → 下期现 m」的转移矩阵，从最近一期号码出发按转移概率采样。</p></div>
-            <div><b>神之预测</b><p>从近 600 期里计算和值、奇偶、大小、012 路、五区、连号、跨度、质数、AC 值共 9 类形态；每条形态都用「前段定形态、后段验命中」的留出回测筛选，命中率还要过二项检验与 Bonferroni 校正才参与反推号码，再叠加热度、遗漏回补、转移与邻号势能采样。当前样本下若无规律通过，会明确显示「通过检验 0 条」，号码退化为势能采样。</p></div>
-            <div><b>数学模型集成</b><p>自建五种数学模型：时变泊松过程、贝叶斯收缩、Holt 双指数平滑、二阶马尔可夫共现转移、遗漏风险率。每个模型单独滚动回测，命中率换成融合权重，再从融合高分区推测第七组号码。模型只刻画历史统计特征，不代表未来可预测。</p></div>
+            <div><b>形态回测</b><p>从近 600 期里计算和值、奇偶、大小、012 路、五区、连号、跨度、质数、AC 值共 9 类形态；每条形态都用「前段定形态、后段验命中」的留出回测筛选，命中率还要过二项检验与 Bonferroni 校正才参与反推号码，再叠加热度、遗漏回补、转移与邻号势能采样。当前样本下若无规律通过，会明确显示「通过检验 0 条」，号码退化为势能采样。</p></div>
+            <div><b>数学模型集成</b><p>自建五种数学模型：时变泊松过程、贝叶斯收缩、Holt 双指数平滑、二阶马尔可夫共现转移、遗漏风险率。每个模型单独滚动回测，回测结果向等权收缩，再从融合高分区推测第七组号码。模型只刻画历史统计特征，不代表未来可预测。</p></div>
           </div>
         </div>
       </section>
