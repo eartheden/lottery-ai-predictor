@@ -86,10 +86,6 @@
       'syncState',
       'syncText',
       'refreshBtn',
-      'heroRefresh',
-      'statIssue',
-      'statPool',
-      'statSync',
       'heroCard',
       'quickStats',
       'historyBody',
@@ -119,7 +115,6 @@
       'chartOmission',
       'chartMatrix',
       'sumBadge',
-      'predictTime',
       'predictionAnalysis',
       'copyAllBtn',
       'predictSummary',
@@ -329,14 +324,6 @@
     };
   }
 
-  function renderOverviewStats() {
-    const draw = state.overview?.game;
-    if (!draw) return;
-    refs.statIssue.textContent = draw.issue || '—';
-    refs.statPool.textContent = formatCny(draw.pool);
-    refs.statSync.textContent = formatClock(state.overview.updatedAt);
-  }
-
   function renderHero() {
     const draw = state.overview?.game;
     if (!draw) {
@@ -350,31 +337,25 @@
     }
 
     refs.heroCard.innerHTML = `
-      <div class="hero-card-top">
-        <span class="badge"><span class="live-dot"></span> ${state.overview?.cached ? '开奖快照' : draw.stale ? '缓存开奖' : '最新开奖'}</span>
-        <span class="issue-pill">第 ${escapeHtml(draw.issue)} 期</span>
+      <div class="draw-title">
+        <div><h2>第 ${escapeHtml(draw.issue)} 期</h2><time>${escapeHtml(draw.drawDate)}</time></div>
+        <span>${state.overview.cached ? '开奖快照' : draw.stale ? '缓存开奖' : '最新开奖'}</span>
       </div>
-      ${
-        Number(draw.pool) >= 800_000_000
-          ? '<div class="pool-boost"><span>奖池破 8 亿</span>三至七等奖奖金已按官方规则上浮 20%-40%</div>'
-          : ''
-      }
-      <div class="hero-card-title">
-        <span class="glyph">大</span>
-        <div>
-          <h2>超级大乐透</h2>
-          <p>${escapeHtml(draw.drawDate)} 开奖 · 前区 5 + 后区 2</p>
-        </div>
-      </div>
-      <div class="feature-numbers">${groupsHtml(draw, true)}</div>
-      <div class="feature-meta">
+      <div class="draw-balls">${groupsHtml(draw, true)}</div>
+      <div class="draw-metrics">
         <div><span>奖池滚存</span><strong>${formatCny(draw.pool)}</strong></div>
         <div><span>本期销量</span><strong>${formatCny(draw.sales)}</strong></div>
+        ${countdownHtml(draw.next)}
       </div>
-      ${countdownHtml(draw.next)}
-      <button class="btn btn-primary full" type="button" data-open-issue="${escapeHtml(draw.issue)}">
-        查看本期详情 <span>→</span>
-      </button>`;
+      <div class="draw-links">
+        <button class="text-btn" type="button" data-open-issue="${escapeHtml(draw.issue)}">开奖详情 →</button>
+        <button class="text-btn" type="button" data-view-link="trend">查看走势 →</button>
+      </div>`;
+    if (refs.checkRule.dataset.issue !== String(draw.issue)) {
+      refs.checkRule.dataset.issue = String(draw.issue);
+      refs.checkRule.textContent = `与第 ${draw.issue} 期核对，奖级以官方公告为准。`;
+      refs.checkResult.textContent = '填写号码后查看命中情况';
+    }
     updateCountdowns();
   }
 
@@ -639,7 +620,7 @@
       input.classList.remove('is-invalid');
     });
     refs.checkResult.innerHTML = '<span class="mini-muted">填写号码后查看命中情况</span>';
-    refs.checkRule.textContent = '与最新一期比对前区 5 个 + 后区 2 个号码 · 参考奖级未区分追加，奖金以官方公告为准';
+    refs.checkRule.textContent = '输入一注号码，与本页开奖核对。';
   }
 
   function collectCheckNumbers() {
@@ -715,7 +696,7 @@
       showToast(error.message || '核对失败，请稍后重试', 'error');
     } finally {
       refs.checkBtn.disabled = false;
-      refs.checkBtn.textContent = '核对最新一期';
+      refs.checkBtn.textContent = '核对号码';
     }
   }
 
@@ -730,7 +711,6 @@
       const data = await api(`/api/overview${manual ? '?force=1' : ''}`);
       state.overview = data;
       state.lastRefreshAt = Date.now();
-      renderOverviewStats();
       renderHero();
       const clock = formatClock(data.updatedAt);
       if (data.cached) setSync('ok', `快照 ${shortDate(data.game.drawDate)}`);
@@ -1202,7 +1182,7 @@
 
     const distinct = key => new Set(results.flatMap(row => row[key])).size;
     $('#batchStrip').innerHTML = results.length ? `
-      <div><span>号码版本</span><b>${versionOf(batch)}</b></div>
+      <div><span>算法版本</span><b>${versionOf(batch)}</b></div>
       <div><span>前区覆盖</span><b>${distinct('front')} <small>/ 35</small></b></div>
       <div><span>后区覆盖</span><b>${distinct('back')} <small>/ 12</small></b></div>
       <div><span>开奖命中</span><b>${batch.status === 'settled' ? batch.winCount + ' 组中奖' : '待核对'}</b></div>` : '';
@@ -1272,14 +1252,14 @@
             <div class="pred-row"><span>前区</span><div class="balls">${frontHtml}</div></div>
             <div class="pred-row"><span>后区</span><div class="balls">${backHtml}</div></div>
           </div>
-          <div class="pred-features">
+          <div class="pick-info"><div class="pred-features">
             <span>和值 <b>${result.features?.sum ?? '—'}</b></span>
             <span>${escapeHtml(result.features?.structure || '')}</span>
             <span>跨度 <b>${result.features?.span ?? '—'}</b></span>
           </div>
           ${resultLine}
-          <p class="pred-reason">${escapeHtml(versionOf(batch) === '历史版' && result.method === 'random' ? '旧版随机抽样，含形态筛选' : result.reason || '')}</p>
-          <button class="text-btn" type="button" data-copy-index="${index}">复制这组</button>
+          <p class="pred-reason">${escapeHtml(versionOf(batch) === '历史版' && result.method === 'random' ? '旧版随机抽样，含形态筛选' : result.reason || '')}</p></div>
+          <button class="text-btn" type="button" data-copy-index="${index}" aria-label="复制第 ${index + 1} 组">复制</button>
         </article>`;
       })
       .join('');
@@ -1484,21 +1464,6 @@
       <p class="analysis-note">均匀随机每组理论平均命中前区 0.71 个、后区 0.33 个。旧版随机组包含形态筛选。样本较少时比例波动较大。</p>`;
   }
 
-  function updateLiveClock() {
-    if (!refs.predictTime) return;
-    const now = new Date();
-    refs.predictTime.textContent = new Intl.DateTimeFormat('zh-CN', {
-      timeZone: 'Asia/Shanghai',
-      month: '2-digit',
-      day: '2-digit',
-      weekday: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    }).format(now);
-  }
-
   function prizeTableHtml(draw) {
     if (!draw.prizeLevels?.length) return '';
     return `
@@ -1679,7 +1644,17 @@
 
   function bindEvents() {
     refs.refreshBtn.addEventListener('click', () => refreshAll(true));
-    refs.heroRefresh.addEventListener('click', () => refreshAll(true));
+    $('#jumpArchive').addEventListener('click', () => {
+      $('#archive').focus({ preventScroll: true });
+      $('#archive').scrollIntoView({ block: 'start' });
+    });
+    const filters = $$('[data-chart]');
+    filters.forEach(button => button.addEventListener('click', () => {
+      filters.forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+      $$('.chart-panel[data-group]').forEach(panel => {
+        panel.hidden = panel.dataset.group !== button.dataset.chart;
+      });
+    }));
     refs.navBtns.forEach((button) => button.addEventListener('click', () => switchView(button.dataset.view)));
 
     document.addEventListener('click', (event) => {
@@ -1768,7 +1743,6 @@
     cacheRefs();
     bindEvents();
     renderCheckForm();
-    updateLiveClock();
 
     const hash = window.location.hash.replace('#', '');
     const initialView = ['trend', 'predict'].includes(hash) ? hash : 'home';
@@ -1780,7 +1754,6 @@
       if (!document.hidden) refreshOverview(false);
     }, 30_000);
     window.setInterval(updateCountdowns, 1000);
-    window.setInterval(updateLiveClock, 1000);
     updateCountdowns();
   }
 
