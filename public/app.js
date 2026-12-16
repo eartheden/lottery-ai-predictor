@@ -21,17 +21,17 @@
   };
 
   const METHODS = {
-    random: { label: '随机对照', short: '随机', color: 'blue' },
-    frequency: { label: '平滑频率', short: '频率', color: 'teal' },
-    strata: { label: '分区抽样', short: '分区', color: 'violet' },
-    coverage: { label: '低重叠组合', short: '覆盖', color: 'orange' },
-    ai: { label: 'AI 多维集成', short: 'AI', color: 'teal' },
+    math: { label: '历史精算', short: '精算', color: 'indigo' },
     cosmos: { label: '宇宙通识常量', short: '宇宙', color: 'violet' },
     chaos: { label: '混沌动力学', short: '混沌', color: 'orange' },
-    markov: { label: '马尔可夫链', short: '链式', color: 'green' },
-    god: { label: '形态回测', short: '形态', color: 'gold' },
-    math: { label: '数学模型集成', short: '模型', color: 'indigo' },
+    ai: { label: 'AI 多维集成', short: 'AI', color: 'teal' },
+    random: { label: '随机灵感', short: '随机', color: 'blue' },
     // 已下线策略：仅用于历史批次回显，新生成不再可选
+    frequency: { label: '平滑频率（已下线）', short: '频率', color: 'teal', retired: true },
+    strata: { label: '分区抽样（已下线）', short: '分区', color: 'violet', retired: true },
+    coverage: { label: '低重叠组合（已下线）', short: '覆盖', color: 'orange', retired: true },
+    god: { label: '形态回测（已下线）', short: '形态', color: 'gold', retired: true },
+    markov: { label: '马尔可夫链（已下线）', short: '链式', color: 'green', retired: true },
     birthday: { label: '生日 + 今日时间（已下线）', short: '生日', color: 'purple', retired: true },
     history: { label: '历史热度（已下线）', short: '热度', color: 'red', retired: true },
     omission: { label: '遗漏回补（已下线）', short: '遗漏', color: 'gold', retired: true },
@@ -1169,7 +1169,7 @@
   }
 
   function versionOf(batch) {
-    return ['v3', 'v3.1', 'v3.2'].includes(batch.seed) ? batch.seed.toUpperCase() : '历史版';
+    return ['v3', 'v3.1', 'v3.2', 'v3.3'].includes(batch.seed) ? batch.seed.toUpperCase() : '历史版';
   }
 
   function renderPredictions(expanded = false) {
