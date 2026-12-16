@@ -1169,7 +1169,7 @@
   }
 
   function versionOf(batch) {
-    return ['v3', 'v3.1'].includes(batch.seed) ? batch.seed.toUpperCase() : '历史版';
+    return ['v3', 'v3.1', 'v3.2'].includes(batch.seed) ? batch.seed.toUpperCase() : '历史版';
   }
 
   function renderPredictions(expanded = false) {
@@ -1300,7 +1300,9 @@
     refs.godPatterns.innerHTML = `
       <div class="god-meta">
         样本 <b>${Number(god.sampleSize) || 0}</b> 期 · 留出回测 <b>${Number(god.backtestSize) || 0}</b> 期 ·
-        通过检验 <b>${(god.effective || []).length}</b> 条${god.patterns?.[0]?.correctedAlpha ? ` · 显著性阈值 <b>${god.patterns[0].correctedAlpha}</b>` : ''}
+        通过检验 <b>${(god.effective || []).length}</b> 条${god.patterns?.[0]?.correctedAlpha ? ` · 显著性阈值 <b>${god.patterns[0].correctedAlpha}</b>` : ''}${
+          god.potential ? ` · 势能校准 β<sub>前</sub> <b>${god.potential.frontBeta}</b> / β<sub>后</sub> <b>${god.potential.backBeta}</b>` : ''
+        }
       </div>
       <div class="table-wrap">
         <table class="history-table god-table">
@@ -1346,24 +1348,30 @@
       refs.mathTarget.textContent = math.targetIssue ? `第 ${math.targetIssue} 期` : '下期';
     }
     const rows = (math.models || [])
-      .map(
-        (model) => `<tr>
+      .map((model) => {
+        const beta = Number(model.frontBeta || 0);
+        const betaLabel = beta === 0 ? '0 · 均匀' : String(beta);
+        const ll = model.frontLogLoss == null ? '—' : Number(model.frontLogLoss).toFixed(3);
+        return `<tr>
           <td><b>${escapeHtml(model.label)}</b><div class="math-note">${escapeHtml(model.note || '')}</div></td>
           <td>${pct(model.frontRate)}</td>
           <td>${Number(model.frontLift || 0).toFixed(2)}×</td>
+          <td>${betaLabel}</td>
+          <td>${ll}</td>
           <td>${pct(model.frontWeight)}</td>
           <td>${(model.frontPicks || []).map((n) => pad2(n)).join(' ')}</td>
-        </tr>`,
-      )
+        </tr>`;
+      })
       .join('');
     refs.mathModels.innerHTML = `
       <div class="god-meta">
         样本 <b>${Number(math.sampleSize) || 0}</b> 期 · 滚动回测 <b>${Number(math.backtestRounds) || 0}</b> 轮 ·
-        前区随机基线 <b>${pct(math.models?.[0]?.baselineFront)}</b>
+        前区随机基线 <b>${pct(math.models?.[0]?.baselineFront)}</b> ·
+        log-loss 基线 <b>${Number(math.baselineFrontLogLoss ?? Math.log(35)).toFixed(3)}</b>（越小越好，β=0 表示退化为均匀随机）
       </div>
       <div class="table-wrap">
         <table class="history-table god-table math-table">
-          <thead><tr><th>数学模型</th><th>回测命中</th><th>提升</th><th>融合权重</th><th>模型推荐</th></tr></thead>
+          <thead><tr><th>数学模型</th><th>回测命中</th><th>提升</th><th>校准 β</th><th>log-loss</th><th>融合权重</th><th>模型推荐</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>`;
@@ -1452,16 +1460,28 @@
       refs.predictionAnalysis.textContent = '还没有已结算的存档。';
       return;
     }
-    const rows = [...totals].map(([name, row]) => `<tr>
+    // 超几何解析基线：前区均值 5/35=0.7143，单注方差 0.5402；
+    // 只有 |z|>2.576（双侧 p<0.005，5 组策略 Bonferroni 近似）才标记为显著。
+    const FRONT_BASE = 25 / 35;
+    const FRONT_VAR = 5 * (5 / 35) * (30 / 35) * (30 / 34);
+    const rows = [...totals].map(([name, row]) => {
+      const avg = row.front / row.count;
+      const z = (avg - FRONT_BASE) / Math.sqrt(FRONT_VAR / row.count);
+      const enough = row.count >= 20;
+      const sig = enough && Math.abs(z) > 2.576;
+      const judge = !enough ? '样本不足' : sig ? '<span class="pill is-win">显著</span>' : '与随机无差异';
+      return `<tr>
       <td>${escapeHtml(name)}</td><td>${row.count}</td>
-      <td>${(row.front / row.count).toFixed(2)}</td><td>${(row.back / row.count).toFixed(2)}</td>
-      <td>${row.wins}</td><td>${(100 * row.wins / row.count).toFixed(1)}%</td></tr>`).join('');
+      <td>${avg.toFixed(2)}</td><td>${(avg / FRONT_BASE).toFixed(2)}×</td><td>${z >= 0 ? '+' : ''}${z.toFixed(2)}</td>
+      <td>${(row.back / row.count).toFixed(2)}</td>
+      <td>${row.wins}</td><td>${(100 * row.wins / row.count).toFixed(1)}%</td><td>${judge}</td></tr>`;
+    }).join('');
     refs.predictionAnalysis.innerHTML = `
       <div class="table-wrap"><table class="history-table analysis-table">
-        <thead><tr><th>版本与策略</th><th>组数</th><th>平均中前区</th><th>平均中后区</th><th>中奖组数</th><th>中奖占比</th></tr></thead>
+        <thead><tr><th>版本与策略</th><th>组数</th><th>平均中前区</th><th>前区提升</th><th>前区 z</th><th>平均中后区</th><th>中奖组数</th><th>中奖占比</th><th>显著性</th></tr></thead>
         <tbody>${rows}</tbody>
       </table></div>
-      <p class="analysis-note">均匀随机每组理论平均命中前区 0.71 个、后区 0.33 个。旧版随机组包含形态筛选。样本较少时比例波动较大。</p>`;
+      <p class="analysis-note">均匀随机解析基线：前区每组均值 0.714 个、后区 0.333 个。z 为相对基线的标准分（|z|&gt;2.576 约双侧 p&lt;0.005）；样本不足 20 期时不作结论。命中波动高于基线多半是样本噪声，别把运气当规律。</p>`;
   }
 
   function prizeTableHtml(draw) {

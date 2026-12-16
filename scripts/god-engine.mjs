@@ -13,6 +13,7 @@
  *
  * 彩票开奖是独立随机事件，回测有效不等于未来可预测。所有输出仅供娱乐参考。
  */
+import { logLossOfProbs, logRatioProbs, weightedSampleWithoutReplacement } from './metrics.mjs';
 
 const FRONT_RANGE = 35;
 const BACK_RANGE = 12;
@@ -23,6 +24,9 @@ const TRAIN_WINDOW = 100;
 const MIN_BASELINE = 0.08;
 const MIN_LIFT = 1.05;
 const MAX_CONSTRAINTS = 4;
+const POTENTIAL_BETAS = [0, 0.25, 0.5, 1];
+const POTENTIAL_ROUNDS = 40;
+const POTENTIAL_WINDOW = 200;
 // 显著性阈值。9 个形态维度同时检验，必须做 Bonferroni 校正，
 // 否则在噪声里挑最高 lift 必然能挑出「有效规律」（ review 实测确认过）。
 const ALPHA = 0.05;
@@ -254,6 +258,103 @@ function weightedPick(scores, count, random) {
   return picked.sort((a, b) => a - b);
 }
 
+/* ------------------------------------------------ 号码势能采样（在线校准）
+
+   势能分 = 热度 / 遗漏 / 转移 / 邻号的固定线性加权，这些权重本身没有经过验证。
+   这里把它当作一个概率模型做严格 walk-forward log-loss 回测：
+   p ∝ exp(β · ln(势能/均值))，β 只用之前各轮信息在线选择，β=0 即退化为均匀随机采样。
+   若势能在历史上没有 log-loss 优势，就不会被放大成过度自信的号码偏好。 */
+
+function probsFromScoreList(scores, range, beta) {
+  const raw = new Array(range + 1).fill(0);
+  for (const item of scores) {
+    if (item.value >= 1 && item.value <= range) raw[item.value] = item.score;
+  }
+  return logRatioProbs(raw, range, beta);
+}
+
+function argminIndex(losses) {
+  let best = 0;
+  for (let i = 1; i < losses.length; i += 1) {
+    if (losses[i] < losses[best] - 1e-12) best = i;
+  }
+  return best;
+}
+
+function topByProb(probs, count) {
+  return probs
+    .map((prob, value) => ({ prob, value }))
+    .filter((item) => item.value > 0)
+    .sort((a, b) => b.prob - a.prob || a.value - b.value)
+    .slice(0, count)
+    .map((item) => item.value);
+}
+
+function backtestPotential(usable) {
+  const rounds = Math.min(POTENTIAL_ROUNDS, Math.max(0, usable.length - 40));
+  const betaLoss = {
+    front: POTENTIAL_BETAS.map(() => 0),
+    back: POTENTIAL_BETAS.map(() => 0),
+  };
+  let frontLoss = 0;
+  let backLoss = 0;
+  let uniformFront = 0;
+  let uniformBack = 0;
+  let frontHits = 0;
+  let total = 0;
+  let done = 0;
+  for (let i = 0; i < rounds; i += 1) {
+    const train = usable.slice(i + 1, i + 1 + POTENTIAL_WINDOW);
+    if (train.length < 40) break;
+    const actualF = ballsOf(usable[i], 0);
+    const actualB = ballsOf(usable[i], 1);
+    const fs = scoresFor(train, FRONT_RANGE, true);
+    const bs = scoresFor(train, BACK_RANGE, false);
+    const frontBeta = POTENTIAL_BETAS[argminIndex(betaLoss.front)];
+    const backBeta = POTENTIAL_BETAS[argminIndex(betaLoss.back)];
+    const fp = probsFromScoreList(fs, FRONT_RANGE, frontBeta);
+    const bp = probsFromScoreList(bs, BACK_RANGE, backBeta);
+    frontLoss += logLossOfProbs(fp, actualF, FRONT_RANGE);
+    backLoss += logLossOfProbs(bp, actualB, BACK_RANGE);
+    uniformFront += Math.log(FRONT_RANGE);
+    uniformBack += Math.log(BACK_RANGE);
+    for (let b = 0; b < POTENTIAL_BETAS.length; b += 1) {
+      betaLoss.front[b] += logLossOfProbs(probsFromScoreList(fs, FRONT_RANGE, POTENTIAL_BETAS[b]), actualF, FRONT_RANGE);
+      betaLoss.back[b] += logLossOfProbs(probsFromScoreList(bs, BACK_RANGE, POTENTIAL_BETAS[b]), actualB, BACK_RANGE);
+    }
+    const topF = topByProb(fp, 5);
+    for (const n of topF) if (actualF.includes(n)) frontHits += 1;
+    total += 5;
+    done += 1;
+  }
+  // 与数学模型一致：只有累计 log-loss 明显优于均匀（β=0）才使用非零温度，否则保守回到均匀
+  const margin = done * 0.003;
+  const pickFinal = (losses) => {
+    let idx = 0;
+    for (let b = 1; b < POTENTIAL_BETAS.length; b += 1) {
+      if (losses[b] < losses[0] - margin && losses[b] < losses[idx] - 1e-12) idx = b;
+    }
+    return idx;
+  };
+  const finalFrontIdx = pickFinal(betaLoss.front);
+  const finalBackIdx = pickFinal(betaLoss.back);
+  const fixedFrontLoss = done ? betaLoss.front[finalFrontIdx] / done : Math.log(FRONT_RANGE);
+  const fixedBackLoss = done ? betaLoss.back[finalBackIdx] / done : Math.log(BACK_RANGE);
+  return {
+    rounds: done,
+    frontLogLoss: fixedFrontLoss,
+    backLogLoss: fixedBackLoss,
+    uniformFrontLogLoss: Math.log(FRONT_RANGE),
+    uniformBackLogLoss: Math.log(BACK_RANGE),
+    frontSkill: done ? Math.log(FRONT_RANGE) - fixedFrontLoss : 0,
+    backSkill: done ? Math.log(BACK_RANGE) - fixedBackLoss : 0,
+    frontBeta: POTENTIAL_BETAS[finalFrontIdx],
+    backBeta: POTENTIAL_BETAS[finalBackIdx],
+    frontHits,
+    total,
+  };
+}
+
 /* ------------------------------------------------------------ 规律分析 */
 
 /**
@@ -299,13 +400,20 @@ export function analyzeGod(draws, options = {}) {
     .sort((a, b) => b.test.lift - a.test.lift)
     .slice(0, MAX_CONSTRAINTS);
 
+  const frontScores = scoresFor(usable, FRONT_RANGE, true);
+  const backScores = scoresFor(usable, BACK_RANGE, false);
+  const potential = backtestPotential(usable);
+
   return {
     sampleSize: rows.length,
     backtestSize: patterns[0]?.test.total || 0,
     patterns,
     effective,
-    frontScores: scoresFor(usable, FRONT_RANGE, true),
-    backScores: scoresFor(usable, BACK_RANGE, false),
+    frontScores,
+    backScores,
+    frontProbs: probsFromScoreList(frontScores, FRONT_RANGE, potential.frontBeta),
+    backProbs: probsFromScoreList(backScores, BACK_RANGE, potential.backBeta),
+    potential,
     generatedAt: options.now instanceof Date ? options.now.toISOString() : new Date().toISOString(),
   };
 }
@@ -315,8 +423,12 @@ export function pickGodNumber(analysis, random, salt = 0) {
   let best = null;
   let fewestViolations = Infinity;
   for (let attempt = 0; attempt < 400; attempt += 1) {
-    const front = weightedPick(analysis.frontScores, 5, random);
-    const back = weightedPick(analysis.backScores, 2, random);
+    const front = analysis.frontProbs
+      ? weightedSampleWithoutReplacement(analysis.frontProbs, FRONT_RANGE, 5, random)
+      : weightedPick(analysis.frontScores, 5, random);
+    const back = analysis.backProbs
+      ? weightedSampleWithoutReplacement(analysis.backProbs, BACK_RANGE, 2, random)
+      : weightedPick(analysis.backScores, 2, random);
     const shape = shapeOf(front, back);
     const satisfied = analysis.effective.filter((item) => item.fn(shape) === item.dominant);
     const violations = analysis.effective.length - satisfied.length;
@@ -372,6 +484,21 @@ export function toPublicGodPrediction(analysis, groups, options = {}) {
       baseline: item.test.baseline,
       lift: item.test.lift,
     })),
+    potential: analysis.potential
+      ? {
+          rounds: analysis.potential.rounds,
+          frontLogLoss: Number(analysis.potential.frontLogLoss.toFixed(4)),
+          backLogLoss: Number(analysis.potential.backLogLoss.toFixed(4)),
+          uniformFrontLogLoss: Number(analysis.potential.uniformFrontLogLoss.toFixed(4)),
+          uniformBackLogLoss: Number(analysis.potential.uniformBackLogLoss.toFixed(4)),
+          frontSkill: Number(analysis.potential.frontSkill.toFixed(4)),
+          backSkill: Number(analysis.potential.backSkill.toFixed(4)),
+          frontBeta: analysis.potential.frontBeta,
+          backBeta: analysis.potential.backBeta,
+          frontHits: analysis.potential.frontHits,
+          total: analysis.potential.total,
+        }
+      : null,
     numbers: groups.map((group, index) => ({
       index: index + 1,
       front: group.front,
@@ -389,7 +516,7 @@ export function toPublicGodPrediction(analysis, groups, options = {}) {
       },
       rules: group.satisfied.map((item) => summaryOf(item, group.shape)),
     })),
-    note: '形态规律必须通过留出回测、二项检验与 Bonferroni 多重比较校正；当前样本下若无规律通过，说明历史形态不足以支持外推，号码退化为势能采样。彩票是独立随机事件，仅供娱乐参考。',
+    note: '形态规律须通过留出回测、二项检验与 Bonferroni 校正；势能采样也按 walk-forward log-loss 在线校准温度（β=0 退化为均匀随机）。当前样本下若无规律通过，说明历史形态不足以支持外推。彩票是独立随机事件，仅供娱乐参考。',
   };
 }
 
@@ -418,6 +545,7 @@ export function godPickForIssue(analysis, targetIssue, index) {
 
 export const GOD_DESCRIPTION =
   '从近 600 期历史挖掘和值、奇偶、大小、012 路、五区、连号、跨度、质数、AC 值 9 类形态；' +
-  '每次只用当期之前的数据定形态做留出回测，命中率还要通过二项检验与 Bonferroni 校正才会参与反推号码。';
+  '每次只用当期之前的数据定形态做留出回测，命中率还要通过二项检验与 Bonferroni 校正才会参与反推号码；' +
+  '势能权重再经 walk-forward log-loss 在线温度校准，没有边际时退化为均匀随机。';
 
 export { pad2 };

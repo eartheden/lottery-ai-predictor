@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { generatePredictionBatch, needsAutoBatch } from '../scripts/predict-engine.mjs';
+import { generatePredictionBatch, needsAutoBatch, SEED_VERSION } from '../scripts/predict-engine.mjs';
+import { DLT, hitSignificance, logRatioProbs, hypergeomMoments, normalTwoSidedP } from '../scripts/metrics.mjs';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const bundle = JSON.parse(read('data/offline.json'));
@@ -13,7 +14,7 @@ const input = { draws: draws.slice(1, 101), godDraws: draws.slice(1),
 test('五组可复现、合法且互不重复，覆盖组先选未使用的前区号', () => {
   const batch = generatePredictionBatch(input);
   const rows = batch.results;
-  assert.equal(batch.seed, 'v3.1');
+  assert.equal(batch.seed, SEED_VERSION);
   assert.equal(needsAutoBatch([batch], input.targetIssue), false);
   assert.deepEqual(rows, generatePredictionBatch({ ...input, now: new Date(0) }).results);
   assert.equal(rows.length, 5);
@@ -51,4 +52,23 @@ test('静态站合并历史存档、刷新时保留较新的快照', async () =>
   assert.equal(data.activeBatch.id, bundle.prediction.activeBatch.id);
   local.latestIssue = local.draws[0].issue = local.overview.game.issue = draws[1].issue;
   assert.equal((await get('overview?force=1')).game.issue, bundle.latestIssue);
+});
+
+
+test('统计基线：超几何均值/方差与 z 检验方向正确', () => {
+  const front = hypergeomMoments(35, 5, 5);
+  assert.ok(Math.abs(front.mean - 5 / 7 - 0.0007142857) < 1e-6 || Math.abs(front.mean - 5 * 5 / 35) < 1e-9);
+  assert.ok(Math.abs(front.variance - 0.54) < 0.01);
+  const back = hypergeomMoments(12, 2, 2);
+  assert.ok(Math.abs(back.mean - 0.3333) < 1e-4);
+  // 命中率恰好等于基线时 z≈0、p≈1
+  const base = hitSignificance(0.7142857 * 30, 30, DLT.front);
+  assert.ok(Math.abs(base.z) < 1e-3 && base.pValue > 0.99);
+  // 明显高于基线时 z>2
+  const high = hitSignificance(45, 30, DLT.front);
+  assert.ok(high.z > 2 && high.pValue < 0.05);
+  // 概率分布归一化且 β=0 退化为均匀
+  const uniform = logRatioProbs([0, 9, 1, 1], 3, 0);
+  assert.ok(Math.abs(uniform[1] - 1 / 3) < 1e-12 && Math.abs(uniform[2] - 1 / 3) < 1e-12);
+  assert.ok(Math.abs(normalTwoSidedP(0) - 1) < 1e-6);
 });

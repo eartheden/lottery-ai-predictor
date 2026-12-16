@@ -1,28 +1,42 @@
 #!/usr/bin/env node
 /**
- * 第五组 · 数学模型集成引擎（不依赖任何外部预测方案，模型自行设计）
+ * 第五组 · 数学模型集成引擎 v2（不依赖任何外部预测方案，模型自行设计）
  *
- * 思路：从历史开奖里对「每个号码下一期出现的倾向」做五种不同数学建模，
- * 每种模型都用滚动回测（只用当期之前的数据）评估其上期命中能力，
- * 回测表现决定融合权重，最后按融合分数无放回采样出一组号码。
+ * 五个候选模型：
+ *   1. 时变泊松过程   —— 指数衰减加权的号码出现速率
+ *   2. 贝叶斯收缩     —— Beta 先验 + 观测后验，小样本向均值拉回
+ *   3. Holt 双指数平滑 —— 观测序列 level + trend 外推
+ *   4. 二阶马尔可夫   —— 前两期号码集合到 next 期的共现转移
+ *   5. 遗漏风险率     —— 指数分布间隔下的条件遗漏风险
  *
- * 模型：
- *   1. 时变泊松过程   —— 指数衰减加权的号码出现速率，捕捉当前热度
- *   2. 贝叶斯收缩     —— Beta 先验 + 观测后验，把小样本号码向均值拉回
- *   3. Holt 双指数平滑 —— 对号码出现指示序列做 level + trend 预测
- *   4. 二阶马尔可夫   —— 前两期号码集合到 next 期的共现转移频率
- *   5. 遗漏风险率     —— 假设间隔服从指数分布，遗漏越久条件风险越高
+ * v2 改进（针对 v1 的三个问题）：
+ *   1. 权重不再看「Top 命中率」（噪声极大），改用严格适当评分规则 log-loss：
+ *      每个模型输出概率分布，滚动回测累计其对均匀随机基线（ln range）的对数似然增益，
+ *      增益向 0 收缩后做指数加权融合（Bayesian/hedge 式模型平均）。
+ *   2. 每个模型带温度参数 β（β=0 即退化为均匀随机），β 只用「之前各轮」的累计 log-loss
+ *      在线选择（expanding window），没有真实边际的模型会被自动压回均匀分布，避免过度自信。
+ *   3. 采样直接使用融合概率分布（全号码池）而不是「Top12 × 任意 2.5 次幂」，概率语义清晰。
  *
  * 彩票是独立随机事件，模型只能刻画历史统计特征，不代表未来可预测。仅供娱乐参考。
  */
+import {
+  DLT,
+  logLossOfProbs,
+  brierOfProbs,
+  logRatioProbs,
+  logRatioToProbs,
+  weightedSampleWithoutReplacement,
+} from './metrics.mjs';
 
-const FRONT_RANGE = 35;
-const BACK_RANGE = 12;
+const FRONT_RANGE = DLT.front.range;
+const BACK_RANGE = DLT.back.range;
 const MODEL_WINDOW = 150;
 const BACKTEST_ROUNDS = 50;
 const TRAIN_WINDOW = MODEL_WINDOW;
-const MIN_WEIGHT = 0.5;
-const MAX_WEIGHT = 2;
+// 温度网格：β=0 时分布退化为均匀（不做任何预测），正数越大越相信模型排序
+const BETAS = [0, 0.25, 0.5, 1, 2];
+const WEIGHT_SCALE = 0.35;
+const WEIGHT_PRIOR_ROUNDS = 100;
 
 /* ------------------------------------------------------------------ 工具 */
 
@@ -30,34 +44,18 @@ function ballsOf(draw, groupIndex) {
   return (draw?.groups?.[groupIndex]?.balls || []).map(Number).filter((n) => Number.isFinite(n) && n > 0);
 }
 
-function hashString(text) {
-  let hash = 2166136261;
-  for (let i = 0; i < text.length; i += 1) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return hash >>> 0;
+// 并列（如均匀分布）时用号码哈希打散，避免总是显示 01 02 03 04 05 造成「模型推荐」的错觉
+function tieKey(value) {
+  return ((Math.imul(value, 2654435761) >>> 0) / 4294967296);
 }
 
-function mulberry32(seed) {
-  let value = seed >>> 0;
-  return function random() {
-    value += 0x6d2b79f5;
-    let t = value;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-/** 取分数最高的 count 个号码（分数归一化前的原始向量） */
-function topIndices(scores, count) {
-  return scores
-    .map((score, index) => ({ score, index }))
-    .filter((item) => item.index > 0)
-    .sort((a, b) => b.score - a.score || a.index - b.index)
+function topByProbs(probs, count) {
+  return probs
+    .map((prob, value) => ({ prob, value }))
+    .filter((item) => item.value > 0)
+    .sort((a, b) => b.prob - a.prob || tieKey(a.value) - tieKey(b.value))
     .slice(0, count)
-    .map((item) => item.index);
+    .map((item) => item.value);
 }
 
 /* -------------------------------------------------------------- 五个模型 */
@@ -165,63 +163,114 @@ const MODELS = [
   { key: 'hazard', label: '遗漏风险率', fn: hazardScores, note: '指数分布间隔下的条件遗漏风险' },
 ];
 
-/* ------------------------------------------------------- 回测与权重融合 */
+/* ------------------------------------------------- 概率化与滚动回测（在线校准） */
 
-/** 滚动回测：用第 i 期之前的数据预测第 i 期，返回命中率 */
-function backtestModel(fn, draws, range, groupIndex) {
+/** 把某模型某轮的原始分数转为相对均值的对数比，供不同温度复用 */
+function toLogRatios(scores, range) {
+  let sum = 0;
+  for (let n = 1; n <= range; n += 1) sum += Math.max(1e-9, Number(scores[n]) || 0);
+  const mean = sum / range || 1;
+  const logRatios = new Array(range + 1).fill(0);
+  for (let n = 1; n <= range; n += 1) {
+    logRatios[n] = Math.log(Math.max(1e-9, Number(scores[n]) || 0) / mean);
+  }
+  return logRatios;
+}
+
+/**
+ * 严格 walk-forward：第 i 轮只用 i 之前的数据训练模型，
+ * 温度 β 也只用第 i 轮之前的累计 log-loss 选（首个平局回退到 β=0 均匀），
+ * 再在当期开奖上记分。这样「事后挑温度/挑模型」的过拟合被排除。
+ */
+function walkForwardModel(fn, draws, range, groupIndex) {
   const picks = groupIndex === 0 ? 5 : 2;
+  const baselineRate = picks / range;
+  const uniformLoss = Math.log(range);
   const rounds = Math.min(BACKTEST_ROUNDS, Math.max(0, draws.length - 35));
-  if (rounds <= 0) return { rate: picks / range, hits: 0, total: 0 };
+  const betaLosses = BETAS.map(() => 0);
+  let chosenLoss = 0;
+  let uniformTotal = 0;
+  let brierSum = 0;
   let hits = 0;
   let total = 0;
+  let done = 0;
+
   for (let i = 0; i < rounds; i += 1) {
     const train = draws.slice(i + 1, i + 1 + TRAIN_WINDOW);
     if (train.length < 30) break;
-    const top = topIndices(fn(train, range, groupIndex), picks);
     const actual = ballsOf(draws[i], groupIndex);
+    const logRatios = toLogRatios(fn(train, range, groupIndex), range);
+
+    // 只用此前累计 log-loss 选温度；并列时偏向更小 β（更保守）
+    let bestIndex = 0;
+    let bestLoss = Infinity;
+    for (let b = 0; b < BETAS.length; b += 1) {
+      if (betaLosses[b] < bestLoss - 1e-12) {
+        bestLoss = betaLosses[b];
+        bestIndex = b;
+      }
+    }
+
+    const chosenProbs = logRatioToProbs(logRatios, range, BETAS[bestIndex]);
+    chosenLoss += logLossOfProbs(chosenProbs, actual, range);
+    uniformTotal += uniformLoss;
+    brierSum += brierOfProbs(chosenProbs, actual, range);
+
+    // 为下一轮更新所有候选温度的累计损失
+    for (let b = 0; b < BETAS.length; b += 1) {
+      const probs = logRatioToProbs(logRatios, range, BETAS[b]);
+      betaLosses[b] += logLossOfProbs(probs, actual, range);
+    }
+
+    const top = topByProbs(chosenProbs, picks);
     for (const n of top) if (actual.includes(n)) hits += 1;
     total += picks;
+    done += 1;
   }
-  return { rate: total ? hits / total : picks / range, hits, total };
-}
 
-/** 各模型分数归一化到「均值 1」后按权重相加，得到融合分数 */
-function fuseScores(models, weights, range) {
-  const fused = new Array(range + 1).fill(0);
-  for (let m = 0; m < models.length; m += 1) {
-    const scores = models[m];
-    const sum = scores.reduce((total, value) => total + value, 0) || 1;
-    const scale = (range * weights[m]) / sum;
-    for (let n = 1; n <= range; n += 1) fused[n] += scores[n] * scale;
-  }
-  return fused;
-}
-
-function weightedPick(scores, count, random, poolSize) {
-  const ranked = scores
-    .map((score, value) => ({ value, score }))
-    .filter((item) => item.value > 0)
-    .sort((a, b) => b.score - a.score || a.value - b.value);
-  const pool = (poolSize ? ranked.slice(0, poolSize) : ranked).map((item) => ({
-    value: item.value,
-    // 2.5 次幂放大融合分数差异（原始分数区分度很小），让模型真正看好的号码占优；
-    // 扰动只保留少量随机性，保证同一期号可复现、不同期号有变化。
-    weight: Math.max(0.0001, item.score) ** 2.5 * (0.95 + random() * 0.1),
-  }));
-  const picked = [];
-  while (picked.length < count && pool.length) {
-    const total = pool.reduce((sum, item) => sum + item.weight, 0);
-    let threshold = random() * total;
-    let index = 0;
-    for (; index < pool.length; index += 1) {
-      threshold -= pool[index].weight;
-      if (threshold <= 0) break;
+  // 最终给下一期用的温度：只有累计损失明显低于均匀（β=0）才升高温度，否则保守回到均匀
+  let finalBetaIndex = 0;
+  const margin = done * 0.003;
+  for (let b = 1; b < BETAS.length; b += 1) {
+    if (betaLosses[b] < betaLosses[0] - margin && betaLosses[b] < betaLosses[finalBetaIndex] - 1e-12) {
+      finalBetaIndex = b;
     }
-    index = Math.min(index, pool.length - 1);
-    picked.push(pool[index].value);
-    pool.splice(index, 1);
   }
-  return picked.sort((a, b) => a - b);
+  const finalBeta = BETAS[finalBetaIndex];
+  const totalGain = uniformTotal - chosenLoss; // 正 = 优于均匀随机
+  const roundsDone = done;
+
+  return {
+    rounds: roundsDone,
+    hits,
+    total,
+    rate: total ? hits / total : baselineRate,
+    lift: total ? (hits / total) / baselineRate : 1,
+    logLoss: roundsDone ? chosenLoss / roundsDone : uniformLoss,
+    uniformLogLoss: uniformLoss,
+    brier: roundsDone ? brierSum / roundsDone : 0,
+    skill: roundsDone ? totalGain / roundsDone : 0,
+    finalBeta,
+    betaLosses: betaLosses.map((value) => (roundsDone ? value / roundsDone : uniformLoss)),
+    // 证据总量决定权重，向先验轮数收缩（(rounds + 100) 与 log-loss 增益同单位）
+    weightEvidence: totalGain,
+  };
+}
+
+/** 各模型概率分布按权重线性融合；权重由 log-loss 证据决定，无证据时等权 */
+function fuseProbabilities(modelProbs, weights, range) {
+  const fused = new Array(range + 1).fill(0);
+  for (let m = 0; m < modelProbs.length; m += 1) {
+    const w = weights[m];
+    if (!(w > 0)) continue;
+    for (let n = 1; n <= range; n += 1) {
+      fused[n] += modelProbs[m][n] * w;
+    }
+  }
+  let total = 0;
+  for (let n = 1; n <= range; n += 1) total += fused[n];
+  for (let n = 1; n <= range; n += 1) fused[n] = total ? fused[n] / total : 1 / range;
+  return fused;
 }
 
 /* ------------------------------------------------------------------ 主入口 */
@@ -232,60 +281,86 @@ export function analyzeMath(draws) {
   if (usable.length < 40) throw new Error('历史开奖不足 40 期，无法做数学模型分析');
 
   const groups = [];
+  const summaries = [[], []];
+
   for (const groupIndex of [0, 1]) {
     const range = groupIndex === 0 ? FRONT_RANGE : BACK_RANGE;
     const picks = groupIndex === 0 ? 5 : 2;
-    const scores = MODELS.map((model) => model.fn(usable.slice(0, TRAIN_WINDOW), range, groupIndex));
-    const tests = MODELS.map((model) => backtestModel(model.fn, usable, range, groupIndex));
     const baseline = picks / range;
-    const lifts = tests.map((test) => test.rate / baseline);
-    // 将短期回测的偏差向等权收缩，50 轮观测与 50 轮随机基准各占一半。
-    const rawWeights = lifts.map((lift, i) => {
-      const rounds = tests[i].total / picks;
-      return Math.max(MIN_WEIGHT, Math.min(MAX_WEIGHT, 1 + (lift - 1) * rounds / (rounds + 50)));
+    const train = usable.slice(0, TRAIN_WINDOW);
+
+    const tests = MODELS.map((model) => walkForwardModel(model.fn, usable, range, groupIndex));
+    const logs = tests.map((test) => Math.max(-WEIGHT_SCALE * (test.rounds + WEIGHT_PRIOR_ROUNDS),
+      Math.min(WEIGHT_SCALE * (test.rounds + WEIGHT_PRIOR_ROUNDS), test.weightEvidence || 0)));
+    // 指数权重：log-loss 总增益越大权重越高，无增益 ≈ 等权；并做下限避免某模型被完全清零
+    const rawWeights = logs.map((gain) => Math.exp(gain / ((tests[0]?.rounds || 0) + WEIGHT_PRIOR_ROUNDS)));
+    const weightSum = rawWeights.reduce((sum, value) => sum + value, 0) || 1;
+    const weights = rawWeights.map((value) => value / weightSum);
+
+    // 下一期的概率分布：用全量历史重算每个模型的分数，套上各自选定的温度
+    const probs = MODELS.map((model, index) => {
+      const scores = model.fn(train, range, groupIndex);
+      return logRatioProbs(scores, range, tests[index].finalBeta);
     });
-    const sum = rawWeights.reduce((total, value) => total + value, 0) || 1;
-    const weights = rawWeights.map((value) => value / sum);
-    groups.push({
-      range,
-      picks,
-      baseline,
-      scores,
-      tests,
-      lifts,
-      weights,
-      fused: fuseScores(scores, weights, range),
-    });
+    const fused = fuseProbabilities(probs, weights, range);
+
+    const summary = MODELS.map((model, index) => ({
+      key: model.key,
+      label: model.label,
+      note: model.note,
+      rate: tests[index].rate,
+      lift: tests[index].lift,
+      logLoss: tests[index].logLoss,
+      uniformLogLoss: tests[index].uniformLogLoss,
+      brier: tests[index].brier,
+      skill: tests[index].skill,
+      beta: tests[index].finalBeta,
+      weight: weights[index],
+      picks: topByProbs(probs[index], picks),
+      hits: tests[index].hits,
+      total: tests[index].total,
+    }));
+    summaries[groupIndex] = summary;
+    groups.push({ range, picks, baseline, scores: probs, tests, lifts: tests.map((t) => t.lift), weights, fused });
   }
 
   return {
     sampleSize: usable.length,
-    backtestRounds: Math.min(BACKTEST_ROUNDS, Math.max(0, usable.length - 35)),
+    backtestRounds: groups[0].tests[0]?.rounds || 0,
+    uniformFrontLogLoss: Math.log(FRONT_RANGE),
+    uniformBackLogLoss: Math.log(BACK_RANGE),
     models: MODELS.map((model, index) => ({
       key: model.key,
       label: model.label,
       note: model.note,
-      frontRate: groups[0].tests[index].rate,
-      backRate: groups[1].tests[index].rate,
-      frontLift: groups[0].lifts[index],
-      backLift: groups[1].lifts[index],
-      frontWeight: groups[0].weights[index],
-      backWeight: groups[1].weights[index],
-      frontPicks: topIndices(groups[0].scores[index], 5),
-      backPicks: topIndices(groups[1].scores[index], 2),
-      frontHits: groups[0].tests[index].hits,
-      frontTotal: groups[0].tests[index].total,
+      frontRate: summaries[0][index].rate,
+      backRate: summaries[1][index].rate,
+      frontLift: summaries[0][index].lift,
+      backLift: summaries[1][index].lift,
+      frontWeight: summaries[0][index].weight,
+      backWeight: summaries[1][index].weight,
+      frontBeta: summaries[0][index].beta,
+      backBeta: summaries[1][index].beta,
+      frontLogLoss: summaries[0][index].logLoss,
+      backLogLoss: summaries[1][index].logLoss,
+      frontBrier: summaries[0][index].brier,
+      backBrier: summaries[1][index].brier,
+      frontSkill: summaries[0][index].skill,
+      backSkill: summaries[1][index].skill,
+      frontPicks: summaries[0][index].picks,
+      backPicks: summaries[1][index].picks,
+      frontHits: summaries[0][index].hits,
+      frontTotal: summaries[0][index].total,
     })),
     front: groups[0],
     back: groups[1],
   };
 }
 
-/** 按融合分数抽一组号码 */
+/** 按融合概率分布无放回抽一组号码 */
 export function pickMathNumber(analysis, random) {
-  // 前区从融合 Top12、后区从 Top6 里抽，兼顾「模型推测」与组内随机性
-  const front = weightedPick(analysis.front.fused, 5, random, 12);
-  const back = weightedPick(analysis.back.fused, 2, random, 6);
+  const front = weightedSampleWithoutReplacement(analysis.front.fused, analysis.front.range, 5, random);
+  const back = weightedSampleWithoutReplacement(analysis.back.fused, analysis.back.range, 2, random);
   const leaderIndex = analysis.models
     .map((model, index) => ({ index, weight: model.frontWeight }))
     .sort((a, b) => b.weight - a.weight)[0]?.index ?? 0;
@@ -294,30 +369,41 @@ export function pickMathNumber(analysis, random) {
     front,
     back,
     leader: leader ? leader.label : null,
-    topFront: topIndices(analysis.front.fused, 5),
-    topBack: topIndices(analysis.back.fused, 2),
+    topFront: topByProbs(analysis.front.fused, 5),
+    topBack: topByProbs(analysis.back.fused, 2),
   };
 }
 
 /** 对外可序列化版本 */
 export function toPublicMathPrediction(analysis, group, options = {}) {
+  const round = (value, digits = 4) => Number(Number(value || 0).toFixed(digits));
   return {
     targetIssue: options.targetIssue ? String(options.targetIssue) : null,
     targetDrawAt: options.targetDrawAt || null,
     sampleSize: analysis.sampleSize,
     backtestRounds: analysis.backtestRounds,
+    baselineFrontLogLoss: round(analysis.uniformFrontLogLoss),
+    baselineBackLogLoss: round(analysis.uniformBackLogLoss),
     models: analysis.models.map((model) => ({
       key: model.key,
       label: model.label,
       note: model.note,
-      frontRate: Number(model.frontRate.toFixed(4)),
-      backRate: Number(model.backRate.toFixed(4)),
-      baselineFront: Number(analysis.front.baseline.toFixed(4)),
-      baselineBack: Number(analysis.back.baseline.toFixed(4)),
-      frontLift: Number(model.frontLift.toFixed(3)),
-      backLift: Number(model.backLift.toFixed(3)),
-      frontWeight: Number(model.frontWeight.toFixed(4)),
-      backWeight: Number(model.backWeight.toFixed(4)),
+      frontRate: round(model.frontRate),
+      backRate: round(model.backRate),
+      baselineFront: analysis.front.baseline,
+      baselineBack: analysis.back.baseline,
+      frontLift: round(model.frontLift, 3),
+      backLift: round(model.backLift, 3),
+      frontWeight: round(model.frontWeight),
+      backWeight: round(model.backWeight),
+      frontBeta: model.frontBeta,
+      backBeta: model.backBeta,
+      frontLogLoss: round(model.frontLogLoss),
+      backLogLoss: round(model.backLogLoss),
+      frontBrier: round(model.frontBrier),
+      backBrier: round(model.backBrier),
+      frontSkill: round(model.frontSkill),
+      backSkill: round(model.backSkill),
       frontPicks: model.frontPicks,
       backPicks: model.backPicks,
       frontHits: model.frontHits,
@@ -334,7 +420,7 @@ export function toPublicMathPrediction(analysis, group, options = {}) {
           },
         ]
       : [],
-    note: '五个数学模型各自用滚动回测评估，回测表现决定融合权重；模型只刻画历史统计特征，不代表未来可预测。仅供娱乐参考。',
+    note: '五个数学模型各自输出概率分布，滚动回测用 log-loss 评估并在线选择温度（β=0 退化为均匀随机）与融合权重；模型只刻画历史统计特征，不代表未来可预测。仅供娱乐参考。',
   };
 }
 
@@ -353,5 +439,27 @@ export function mathPickForIssue(analysis, targetIssue) {
 }
 
 export const MATH_DESCRIPTION =
-  '五个数学模型（时变泊松、贝叶斯收缩、Holt 双指数平滑、二阶马尔可夫、遗漏风险率）各自从历史开奖打分，' +
-  '经滚动回测确定融合权重后采样出一组号码。';
+  '五个数学模型（时变泊松、贝叶斯收缩、Holt 双指数平滑、二阶马尔可夫、遗漏风险率）各自输出概率分布，' +
+  '用滚动 log-loss 与该模型自身温度的在线校准做加权融合后采样出一组号码。';
+
+/* ------------------------------------------------------------------ 复用工具 */
+
+function hashString(text) {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function mulberry32(seed) {
+  let value = seed >>> 0;
+  return function random() {
+    value += 0x6d2b79f5;
+    let t = value;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}

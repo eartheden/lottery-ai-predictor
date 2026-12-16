@@ -7,11 +7,17 @@
  *
  * 设计要点：
  * 1. 每种策略固定 1 组，5 种策略正好 5 组；权重只用于展示与分析，不再决定配额；
+ *    - 频率组 v3.2：贝叶斯收缩 + 半衰期 10/25/50 多窗口 EWMA 共识；
+ *    - 数学模型组 v3.2：log-loss 适当评分 + 在线温度校准（见 math-engine.mjs）；
+ *    - 中奖分析新增对超几何随机基线的 z 检验与多重比较显著性标记；
  * 2. 中奖分析只统计已结算批次，按时间衰减，命中率先平滑再和整体基线比较；
  * 3. 随机源由「目标期号 + 策略列表」决定，同一期号重复构建不会换号。
  */
 import { analyzeGod, godPickForIssue } from './god-engine.mjs';
 import { analyzeMath, mathPickForIssue } from './math-engine.mjs';
+import { DLT, hitSignificance } from './metrics.mjs';
+
+export const SEED_VERSION = 'v3.2';
 
 export const METHODS = [
   { key: 'random', label: '随机对照', short: '随机', color: 'blue' },
@@ -178,6 +184,12 @@ export function buildWinAnalysis(batches, options = {}) {
     const frontRate = item.picks ? item.frontHits / (item.picks * 5) : 0;
     const backRate = item.picks ? item.backHits / (item.picks * 2) : 0;
     const winRate = item.picks ? item.wins / item.picks : 0;
+    const frontSig = hitSignificance(item.frontHits, item.picks, DLT.front);
+    const backSig = hitSignificance(item.backHits, item.picks, DLT.back);
+    // 5 个策略同时检验 → Bonferroni 校正阈值 0.05/5
+    const significant =
+      item.picks >= 20 &&
+      (frontSig.pValue < 0.05 / METHODS.length || backSig.pValue < 0.05 / METHODS.length);
     const frontSmooth = smoothRate(item.decayedFront, item.decayedPicks * 5, safeBase.frontRate);
     const backSmooth = smoothRate(item.decayedBack, item.decayedPicks * 2, safeBase.backRate);
     const winSmooth = smoothRate(item.decayedWins, item.decayedPicks, safeBase.winRate);
@@ -202,12 +214,25 @@ export function buildWinAnalysis(batches, options = {}) {
       frontRate: Number(frontRate.toFixed(4)),
       backRate: Number(backRate.toFixed(4)),
       winRate: Number(winRate.toFixed(4)),
+      frontLift: Number(frontSig.lift.toFixed(3)),
+      backLift: Number(backSig.lift.toFixed(3)),
+      frontZ: Number(frontSig.z.toFixed(2)),
+      backZ: Number(backSig.z.toFixed(2)),
+      frontP: Number(frontSig.pValue.toFixed(4)),
+      backP: Number(backSig.pValue.toFixed(4)),
+      sufficient: item.picks >= 20,
+      significant,
       score: Number(score.toFixed(4)),
       weight: 0,
     };
   });
 
-  const raw = methods.map((item) => (item.picks ? Math.max(0.35, item.score) ** 1.2 : 0.7));
+  // 权重只做展示：小样本时向等权收缩（picks/(picks+30)），避免几期就大幅摆动
+  const raw = methods.map((item, index) => {
+    if (!item.picks) return 0.7;
+    const shrink = item.picks / (item.picks + 30);
+    return Math.max(0.35, item.score) ** (1.2 * shrink + 0.3 * (1 - shrink));
+  });
   const rawSum = raw.reduce((sum, value) => sum + value, 0) || 1;
   const withFloor = raw.map((value) => Math.max(MIN_WEIGHT, value / rawSum));
   const floorSum = withFloor.reduce((sum, value) => sum + value, 0);
@@ -227,8 +252,11 @@ export function buildWinAnalysis(batches, options = {}) {
     },
     methods,
     weights: Object.fromEntries(methods.map((item) => [item.key, item.weight])),
+    significantCount: methods.filter((item) => item.significant).length,
     note: totalPicks
-      ? `基于最近 ${settled.length} 期已结算预测（共 ${totalPicks} 注）的命中表现，按时间衰减与平滑后动态赋权`
+      ? methods.some((item) => item.significant)
+        ? `基于最近 ${settled.length} 期已结算预测（共 ${totalPicks} 注）；有策略命中显著偏离随机基线（Bonferroni 校正，仍不代表未来可预测）`
+        : `基于最近 ${settled.length} 期已结算预测（共 ${totalPicks} 注）；样本下各策略命中与随机基线无显著差异`
       : '暂无已结算预测，先按均等权重生成',
   };
 }
@@ -313,16 +341,38 @@ function candidateFor(method, context, random) {
   }
 
   if (method === 'frequency') {
-    function sample(group, range, count) {
-      // 以 50 期均匀分布作为先验，避免短窗口零频号码被排除。
-      const pool = Array.from({ length: range }, (_, i) => ({ value: i + 1, hits: 50 * count / range }));
-      for (const draw of draws) {
-        for (const n of draw.groups[group].balls) pool[Number(n) - 1].hits++;
+    // v3.2：三个半衰期窗口（10 / 25 / 50 期）的指数加权频率取共识，
+    // 每个窗口再向均匀先验做贝叶斯收缩（伪观测 10 期），避免短窗口把零频号直接归零。
+    const HORIZONS = [10, 25, 50];
+    const PRIOR_STRENGTH = 10;
+    function pool(group, range, count) {
+      const priorRate = count / range;
+      const merged = new Array(range + 1).fill(0);
+      for (const halfLife of HORIZONS) {
+        const lambda = Math.pow(0.5, 1 / halfLife);
+        const weighted = new Array(range + 1).fill(0);
+        let weightSum = 0;
+        let weight = 1;
+        for (const draw of draws) {
+          for (const n of draw.groups[group].balls) {
+            const value = Number(n);
+            if (value >= 1 && value <= range) weighted[value] += weight;
+          }
+          weightSum += weight;
+          weight *= lambda;
+        }
+        for (let n = 1; n <= range; n += 1) {
+          const posterior = (weighted[n] + priorRate * PRIOR_STRENGTH) / (weightSum + PRIOR_STRENGTH);
+          merged[n] += posterior / priorRate;
+        }
       }
-      return weightedSample(pool, count, item => item.hits, random);
+      return Array.from({ length: range }, (_, i) => ({ value: i + 1, hits: merged[i + 1] / HORIZONS.length }));
     }
-    return { front: sample(0, 35, 5), back: sample(1, 12, 2),
-      extra: `近 ${draws.length} 期频率与 50 期均匀先验加权` };
+    return {
+      front: weightedSample(pool(0, 35, 5), 5, item => item.hits, random),
+      back: weightedSample(pool(1, 12, 2), 2, item => item.hits, random),
+      extra: `近 ${draws.length} 期频率 · 半衰期 10/25/50 期 EWMA 共识 + 贝叶斯均匀收缩`,
+    };
   }
 
   if (method === 'coverage') {
@@ -397,7 +447,7 @@ export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssu
   const seen = new Set();
   const order = allocation.filter(slot => slot.key !== 'coverage').concat({ key: 'coverage' });
   for (const { key } of order) {
-    const random = mulberry32(hashString(`v3|${targetIssue}|${key}`));
+    const random = mulberry32(hashString(`${SEED_VERSION}|${targetIssue}|${key}`));
     let candidate;
     for (let index = 0; index < 100; index++) {
       const item = index < 80
@@ -428,7 +478,7 @@ export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssu
     status: 'pending',
     auto: true,
     methods: usedMethods,
-    seed: 'v3.1',
+    seed: SEED_VERSION,
     analysisLimit: draws.length,
     results: usedMethods.map(key => results.find(row => row.method === key)),
     winCount: 0,
