@@ -1,13 +1,186 @@
 {
-  "updatedAt": "2026-12-14T14:30:26.950Z",
+  "updatedAt": "2026-12-16T14:47:17.126Z",
   "batches": [
+    {
+      "id": "26145-1797432437126",
+      "baseIssue": "26144",
+      "targetIssue": "26145",
+      "targetDrawAt": "2026-12-19T13:25:00.000Z",
+      "createdAt": "2026-12-16T14:47:17.126Z",
+      "status": "pending",
+      "auto": true,
+      "methods": [
+        "random",
+        "frequency",
+        "coverage",
+        "god",
+        "math"
+      ],
+      "seed": "v3.2",
+      "analysisLimit": 100,
+      "results": [
+        {
+          "front": [
+            4,
+            5,
+            11,
+            17,
+            32
+          ],
+          "back": [
+            1,
+            5
+          ],
+          "method": "random",
+          "reason": "全范围随机抽取，不限制号码形态",
+          "features": {
+            "sum": 69,
+            "span": 28,
+            "odd": 3,
+            "big": 1,
+            "zones": [
+              2,
+              1,
+              1,
+              0,
+              1
+            ],
+            "structure": "3奇2偶 · 1大4小",
+            "backSum": 6
+          }
+        },
+        {
+          "front": [
+            6,
+            12,
+            18,
+            19,
+            33
+          ],
+          "back": [
+            4,
+            10
+          ],
+          "method": "frequency",
+          "reason": "近 100 期频率 · 半衰期 10/25/50 期 EWMA 共识 + 贝叶斯均匀收缩",
+          "features": {
+            "sum": 88,
+            "span": 27,
+            "odd": 2,
+            "big": 3,
+            "zones": [
+              1,
+              1,
+              2,
+              0,
+              1
+            ],
+            "structure": "2奇3偶 · 3大2小",
+            "backSum": 14
+          }
+        },
+        {
+          "front": [
+            7,
+            10,
+            13,
+            22,
+            24
+          ],
+          "back": [
+            11,
+            12
+          ],
+          "method": "coverage",
+          "reason": "优先补充其余四组中未出现或使用较少的号码",
+          "features": {
+            "sum": 76,
+            "span": 17,
+            "odd": 2,
+            "big": 2,
+            "zones": [
+              1,
+              2,
+              0,
+              2,
+              0
+            ],
+            "structure": "2奇3偶 · 2大3小",
+            "backSum": 23
+          }
+        },
+        {
+          "front": [
+            15,
+            17,
+            19,
+            26,
+            35
+          ],
+          "back": [
+            2,
+            7
+          ],
+          "method": "god",
+          "reason": "暂无通过统计检验的形态规律，按热度/遗漏/转移/邻号势能采样",
+          "features": {
+            "sum": 112,
+            "span": 20,
+            "odd": 4,
+            "big": 3,
+            "zones": [
+              0,
+              0,
+              3,
+              1,
+              1
+            ],
+            "structure": "4奇1偶 · 3大2小",
+            "backSum": 9
+          }
+        },
+        {
+          "front": [
+            4,
+            11,
+            12,
+            16,
+            23
+          ],
+          "back": [
+            2,
+            9
+          ],
+          "method": "math",
+          "reason": "五模型融合推测 · 主导 贝叶斯收缩",
+          "features": {
+            "sum": 66,
+            "span": 19,
+            "odd": 2,
+            "big": 1,
+            "zones": [
+              1,
+              2,
+              1,
+              1,
+              0
+            ],
+            "structure": "2奇3偶 · 1大4小",
+            "backSum": 11
+          }
+        }
+      ],
+      "winCount": 0,
+      "bestTier": null,
+      "draw": null
+    },
     {
       "id": "26144-1797258626950",
       "baseIssue": "26143",
       "targetIssue": "26144",
       "targetDrawAt": "2026-12-16T13:25:00.000Z",
       "createdAt": "2026-12-14T14:30:26.950Z",
-      "status": "pending",
+      "status": "settled",
       "auto": true,
       "methods": [
         "random",
@@ -47,7 +220,22 @@
             ],
             "structure": "2奇3偶 · 4大1小",
             "backSum": 7
-          }
+          },
+          "frontHits": 1,
+          "backHits": 0,
+          "tier": null,
+          "prizeAmount": null,
+          "frontHitFlags": [
+            false,
+            false,
+            false,
+            true,
+            false
+          ],
+          "backHitFlags": [
+            false,
+            false
+          ]
         },
         {
           "front": [
@@ -77,7 +265,22 @@
             ],
             "structure": "3奇2偶 · 3大2小",
             "backSum": 19
-          }
+          },
+          "frontHits": 0,
+          "backHits": 0,
+          "tier": null,
+          "prizeAmount": null,
+          "frontHitFlags": [
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "backHitFlags": [
+            false,
+            false
+          ]
         },
         {
           "front": [
@@ -107,7 +310,22 @@
             ],
             "structure": "2奇3偶 · 1大4小",
             "backSum": 15
-          }
+          },
+          "frontHits": 0,
+          "backHits": 1,
+          "tier": null,
+          "prizeAmount": null,
+          "frontHitFlags": [
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "backHitFlags": [
+            true,
+            false
+          ]
         },
         {
           "front": [
@@ -137,7 +355,22 @@
             ],
             "structure": "3奇2偶 · 3大2小",
             "backSum": 10
-          }
+          },
+          "frontHits": 0,
+          "backHits": 0,
+          "tier": null,
+          "prizeAmount": null,
+          "frontHitFlags": [
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "backHitFlags": [
+            false,
+            false
+          ]
         },
         {
           "front": [
@@ -167,12 +400,111 @@
             ],
             "structure": "1奇4偶 · 2大3小",
             "backSum": 12
-          }
+          },
+          "frontHits": 0,
+          "backHits": 0,
+          "tier": null,
+          "prizeAmount": null,
+          "frontHitFlags": [
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "backHitFlags": [
+            false,
+            false
+          ]
         }
       ],
       "winCount": 0,
       "bestTier": null,
-      "draw": null
+      "draw": {
+        "issue": "26144",
+        "drawDate": "2026-12-16",
+        "resultText": "11 23 24 26 31 06 12",
+        "groups": [
+          {
+            "key": "front",
+            "label": "前区",
+            "tone": "red",
+            "balls": [
+              "11",
+              "23",
+              "24",
+              "26",
+              "31"
+            ]
+          },
+          {
+            "key": "back",
+            "label": "后区",
+            "tone": "blue",
+            "balls": [
+              "06",
+              "12"
+            ]
+          }
+        ],
+        "prizeLevels": [
+          {
+            "name": "一等奖",
+            "winners": 6,
+            "amount": 9192918,
+            "total": 55157508
+          },
+          {
+            "name": "一等奖(追加)",
+            "winners": 1,
+            "amount": 7354334,
+            "total": 7354334
+          },
+          {
+            "name": "二等奖",
+            "winners": 93,
+            "amount": 265473,
+            "total": 24688989
+          },
+          {
+            "name": "二等奖(追加)",
+            "winners": 18,
+            "amount": 212378,
+            "total": 3822804
+          },
+          {
+            "name": "三等奖",
+            "winners": 707,
+            "amount": 6666,
+            "total": 4712862
+          },
+          {
+            "name": "四等奖",
+            "winners": 12392,
+            "amount": 380,
+            "total": 4708960
+          },
+          {
+            "name": "五等奖",
+            "winners": 49564,
+            "amount": 200,
+            "total": 9912800
+          },
+          {
+            "name": "六等奖",
+            "winners": 595975,
+            "amount": 18,
+            "total": 10727550
+          },
+          {
+            "name": "七等奖",
+            "winners": 6627982,
+            "amount": 7,
+            "total": 46395874
+          }
+        ]
+      },
+      "settledAt": "2026-12-16T14:47:14.552Z"
     },
     {
       "id": "26143-1797234121159",
