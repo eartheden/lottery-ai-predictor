@@ -1,0 +1,49 @@
+name: Cloud refresh watchdog
+
+on:
+  schedule:
+    # 北京时间 周一/周三/周六 23:20（UTC 15:20），在 22:35 / 22:50 / 23:10 三个窗口之后
+    - cron: '20 15 * * 1,3,6'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Verify cloud refresh heartbeat
+        env:
+          FORCE_CHECK: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
+        run: node scripts/cloud-watchdog.mjs
+
+      - name: Open issue when cloud refresh is missing
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          DATE=$(TZ=Asia/Shanghai date +%F)
+          TITLE="⚠️ 云端开奖刷新异常 ${DATE}"
+          if gh issue list --state open --limit 100 --json title --jq '.[].title' | grep -Fq "$TITLE"; then
+            echo "已存在未关闭的异常 issue：$TITLE"
+            exit 0
+          fi
+          gh issue create \
+            --title "$TITLE" \
+            --body "自动看门狗在北京时间 ${DATE} 23:20 未检测到当天成功的云端刷新记录（data/cloud-last-run.json 的 lastSuccessAt 不是今天）。
+
+请检查：
+1. data/cloud-last-run.json 的 status / error / lastSuccessAt
+2. CloudBase 云函数 dlt-refresh 是否可手动调用成功
+3. 腾讯云环境与触发器 dltDrawRefreshV2 / Backup1 / Backup2
+
+说明：此 issue 由 GitHub Actions 独立看门狗创建，用于覆盖腾讯云定时器或云函数整条链路都未执行的情况。"

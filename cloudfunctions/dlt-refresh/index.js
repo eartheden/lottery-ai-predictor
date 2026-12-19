@@ -97,7 +97,9 @@ async function prepareAndBuild(maxAttempts = 2, previousSnapshot = null) {
   throw lastError || new Error('构建失败');
 }
 
-async function githubApi(pathname, options = {}) {
+const RETRYABLE_GITHUB = new Set([429, 500, 502, 503, 504]);
+
+async function githubFetch(pathname, options = {}) {
   const token = process.env.GITHUB_TOKEN;
   if (!token) throw new Error('缺少 GITHUB_TOKEN 环境变量');
   const url = `https://api.github.com/repos/${REPO}/contents/${pathname}`;
@@ -111,18 +113,92 @@ async function githubApi(pathname, options = {}) {
       ...(options.body ? { 'Content-Type': 'application/json' } : {}),
     },
     body: options.body ? JSON.stringify(options.body) : undefined,
-    signal: AbortSignal.timeout(30_000),
+    signal: AbortSignal.timeout(options.timeoutMs || 30_000),
   });
   let data = null;
+  let text = '';
   try {
-    data = await response.json();
+    text = await response.text();
+    data = text ? JSON.parse(text) : null;
   } catch {
     data = null;
   }
-  if (!response.ok && response.status !== 404) {
-    throw new Error(`GitHub API ${response.status}：${data?.message || '请求失败'}`);
+  return { status: response.status, data, text, headers: response.headers };
+}
+
+/** GET/PUT 单次调用重试：网络错误、429、5xx（409/422 交由 githubPut 重读 sha 处理） */
+async function githubApi(pathname, options = {}) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
+    let response;
+    try {
+      response = await githubFetch(pathname, options);
+    } catch (error) {
+      lastError = error;
+      log(`GitHub 网络异常（第 ${attempt}/4 次）：${error.message}`);
+      if (attempt < 4) await sleep(400 * attempt);
+      continue;
+    }
+    if (RETRYABLE_GITHUB.has(response.status)) {
+      lastError = new Error(`GitHub API ${response.status}：${response.data?.message || '临时错误'}`);
+      const retryAfter = Number(response.headers?.get?.('retry-after'));
+      const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 700 * attempt;
+      log(`GitHub API ${response.status}，${wait}ms 后重试（第 ${attempt}/4 次）`);
+      if (attempt < 4) await sleep(wait);
+      continue;
+    }
+    if (response.status !== 404 && (response.status < 200 || response.status >= 300)) {
+      throw new Error(`GitHub API ${response.status}：${response.data?.message || '请求失败'}`);
+    }
+    return response;
   }
-  return { status: response.status, data };
+  throw lastError || new Error('GitHub API 请求失败');
+}
+
+/**
+ * 文件写入统一入口：每次重新读取最新 sha；遇到 409/422（并行提交冲突）
+ * 重读 sha 重新应用变更，而不是盲目重发旧 sha。
+ */
+async function githubPut(pathname, text, message) {
+  const content = Buffer.from(text).toString('base64');
+  let lastError = null;
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
+    let sha;
+    try {
+      const current = await githubApi(`${pathname}?ref=${BRANCH}&t=${Date.now()}`);
+      if (current.status === 200) sha = current.data?.sha;
+    } catch (error) {
+      lastError = error;
+      if (attempt < 4) await sleep(500 * attempt);
+      continue;
+    }
+    let response;
+    try {
+      response = await githubFetch(pathname, {
+        method: 'PUT',
+        body: {
+          message,
+          content,
+          branch: BRANCH,
+          ...(sha ? { sha } : {}),
+        },
+      });
+    } catch (error) {
+      lastError = error;
+      log(`写入 ${pathname} 网络异常（第 ${attempt}/4 次）：${error.message}`);
+      if (attempt < 4) await sleep(500 * attempt);
+      continue;
+    }
+    if (response.status === 200 || response.status === 201) return response;
+    lastError = new Error(`GitHub API ${response.status}：${response.data?.message || '写入失败'}`);
+    if (response.status === 409 || response.status === 422 || RETRYABLE_GITHUB.has(response.status)) {
+      log(`写入 ${pathname} 冲突/临时失败（${response.status}），重读后重试 ${attempt}/4`);
+      if (attempt < 4) await sleep(350 * attempt + Math.floor(Math.random() * 250));
+      continue;
+    }
+    throw lastError;
+  }
+  throw lastError || new Error(`写入 ${pathname} 失败`);
 }
 
 function drawSignature(bundle) {
@@ -185,15 +261,13 @@ async function savePredictions(workspace, remote, result) {
     return;
   }
   const latestTarget = batches[0]?.targetIssue || '';
-  await githubApi('data/predictions.json', {
-    method: 'PUT',
-    body: {
-      message: `chore: 云端更新预测存档 ${latestTarget}`,
-      content: Buffer.from(text).toString('base64'),
-      branch: BRANCH,
-      sha: remote.status === 200 ? remote.sha : undefined,
-    },
-  });
+  if (remote?.text === text) {
+    result.predictionsSaved = true;
+    result.predictionsUnchanged = true;
+    result.predictionsBatches = batches.length;
+    return;
+  }
+  await githubPut('data/predictions.json', text, `chore: 云端更新预测存档 ${latestTarget}`);
   result.predictionsSaved = true;
   result.predictionsBatches = batches.length;
 }
@@ -227,44 +301,149 @@ function buildMessages(workspace) {
   });
 }
 
-/** 云端直发：先开奖结果，再下期预测（顺序铁律） */
-async function sendCloudEmails(githubApi, workspace, result) {
-  if (process.env.SKIP_EMAIL === '1') {
-    log('SKIP_EMAIL=1，跳过云端邮件');
-    return;
-  }
+const NOTIFY_STATE_PATH = 'data/cloud-notify-state.json';
+
+function decodeGithubFile(remote) {
+  if (remote?.status !== 200 || !remote.data?.content) return null;
   try {
-    const messages = await buildMessages(workspace);
-    result.emails = {};
-    const { access, aliasId } = await getAccessToken(githubApi);
-    // 1) 开奖结果
-    if (messages.result?.html) {
-      result.emails.result = await sendSafe(access, aliasId, {
-        subject: messages.result.title,
-        html: messages.result.html,
-      });
-    }
-    // 2) 下期预测（必须在开奖结果之后）
-    if (messages.prediction?.html) {
-      result.emails.prediction = await sendSafe(access, aliasId, {
-        subject: messages.prediction.title,
-        html: messages.prediction.html,
-      });
-    }
-  } catch (error) {
-    log('邮件环节异常：', error.message);
-    result.emails = { error: error.message };
+    return Buffer.from(remote.data.content, 'base64').toString('utf8');
+  } catch {
+    return null;
   }
 }
 
-// 每次运行留痕：验证 GitHub 写权限，也方便排查云端任务是否按时执行。
+async function loadNotifyState() {
+  const remote = await githubApi(`${NOTIFY_STATE_PATH}?ref=${BRANCH}`);
+  let state = { lastResultIssue: '', lastPredictionBatchId: '' };
+  const text = decodeGithubFile(remote);
+  if (text) {
+    try {
+      state = { ...state, ...JSON.parse(text) };
+    } catch {
+      /* 损坏则从空状态开始，宁可补发不漏发 */
+    }
+  }
+  return { state, exists: remote.status === 200 };
+}
+
+async function saveNotifyState(state) {
+  const next = { ...state, updatedAt: new Date().toISOString() };
+  await githubPut(NOTIFY_STATE_PATH, JSON.stringify(next, null, 2), 'chore: 更新云端通知状态');
+  state.updatedAt = next.updatedAt;
+}
+
+/**
+ * 持久化通知台账（相当于最小 outbox/ledger）：
+ * - 发送成功才推进 state，崩溃/失败后下一次窗口会自动补发；
+ * - 已成功的开奖结果/预测批次不会重复发；
+ * - 预测必须晚于对应期开奖结果，结果没发成功就跳过预测等下次补；
+ * - force=true 用于人工 sendEmailNow 补发。
+ */
+async function deliverNotifications(workspace, bundle, result, { force = false } = {}) {
+  if (process.env.SKIP_EMAIL === '1') {
+    log('SKIP_EMAIL=1，跳过云端邮件');
+    return { attempted: false };
+  }
+  const issue = String(bundle?.latestIssue || '');
+  const activeBatch = bundle?.prediction?.activeBatch || null;
+  const batchId = activeBatch?.id ? String(activeBatch.id) : '';
+  let messages = null;
+  let auth = null;
+  let attempted = false;
+  result.emails = result.emails || {};
+
+  try {
+    const { state } = await loadNotifyState();
+    const needResult = force || String(state.lastResultIssue || '') !== issue;
+    const needPrediction = !!activeBatch && (force || String(state.lastPredictionBatchId || '') !== batchId);
+
+    const buildOnce = async () => {
+      if (!messages) messages = await buildMessages(workspace);
+      return messages;
+    };
+    const authOnce = async () => {
+      if (!auth) auth = await getAccessToken(githubApi);
+      return auth;
+    };
+
+    // 1) 开奖结果先发
+    if (needResult) {
+      const m = await buildOnce();
+      if (m.result?.html) {
+        attempted = true;
+        const { access, aliasId } = await authOnce();
+        const sent = await sendSafe(access, aliasId, {
+          subject: m.result.title,
+          html: m.result.html,
+        });
+        result.emails.result = sent;
+        if (sent.sent) {
+          state.lastResultIssue = issue;
+          state.lastResultTitle = m.result.title;
+          state.lastResultSentAt = new Date().toISOString();
+          await saveNotifyState(state);
+        }
+      }
+    } else {
+      log(`开奖结果 ${issue} 已通知过，跳过重复发送`);
+    }
+
+    // 2) 下期预测：必须在对应开奖结果发出之后
+    const resultReady = String(state.lastResultIssue || '') === issue;
+    if (needPrediction) {
+      if (!resultReady) {
+        log('开奖结果尚未发送成功，暂缓下期预测，等待下一窗口补发');
+        result.emails.predictionSkipped = 'result_not_sent';
+      } else if (!activeBatch) {
+        result.emails.predictionSkipped = 'no_active_batch';
+      } else {
+        const m = await buildOnce();
+        if (m.prediction?.html) {
+          attempted = true;
+          const { access, aliasId } = await authOnce();
+          const sent = await sendSafe(access, aliasId, {
+            subject: m.prediction.title,
+            html: m.prediction.html,
+          });
+          result.emails.prediction = sent;
+          if (sent.sent) {
+            state.lastPredictionBatchId = batchId;
+            state.lastPredictionTitle = m.prediction.title;
+            state.lastPredictionSentAt = new Date().toISOString();
+            await saveNotifyState(state);
+          }
+        }
+      }
+    } else {
+      log(`下期预测 ${batchId || '—'} 已通知过，跳过重复发送`);
+    }
+  } catch (error) {
+    log('邮件环节异常：', error.message);
+    result.emails.error = error.message;
+    attempted = true;
+  }
+  return { attempted };
+}
+
+// 每次运行留痕：验证 GitHub 写权限，也方便外部看门狗判断云端任务是否按时执行。
 async function writeRunRecord(bundle, result = {}) {
   const pathname = 'data/cloud-last-run.json';
-  const current = await githubApi(pathname);
+  let prior = null;
+  try {
+    const text = decodeGithubFile(await githubApi(`${pathname}?ref=${BRANCH}`));
+    if (text) prior = JSON.parse(text);
+  } catch {
+    prior = null;
+  }
+  const emailFailed =
+    !!result.emails?.error ||
+    ['result', 'prediction'].some((key) => result.emails?.[key]?.sent === false);
+  const nowIso = new Date().toISOString();
   const content = JSON.stringify(
     {
-      lastRunAt: new Date().toISOString(),
-      status: 'ok',
+      lastRunAt: nowIso,
+      lastSuccessAt: emailFailed ? prior?.lastSuccessAt || null : nowIso,
+      status: emailFailed ? 'email_failed' : 'ok',
       issue: bundle.latestIssue,
       draws: bundle.draws.length,
       pushed: !!result.pushed,
@@ -274,15 +453,7 @@ async function writeRunRecord(bundle, result = {}) {
     null,
     2,
   );
-  await githubApi(pathname, {
-    method: 'PUT',
-    body: {
-      message: `chore: 云端刷新运行记录 ${bundle.latestIssue}`,
-      content: Buffer.from(content).toString('base64'),
-      branch: BRANCH,
-      sha: current.status === 200 ? current.data?.sha : undefined,
-    },
-  });
+  await githubPut(pathname, content, `chore: 云端刷新运行记录 ${bundle.latestIssue}`);
 }
 
 async function writeRunRecordSafe(bundle, result) {
@@ -326,23 +497,17 @@ async function writeFailureRecord(error) {
     const content = JSON.stringify(
       {
         lastRunAt: new Date().toISOString(),
+        lastSuccessAt: prior?.lastSuccessAt || null,
         status: 'error',
         error: String(error?.message || error).slice(0, 600),
+        issue: prior?.issue || null,
         alerted: shouldAlert,
         source: 'cloudbase-dlt-refresh',
       },
       null,
       2,
     );
-    await githubApi(pathname, {
-      method: 'PUT',
-      body: {
-        message: 'chore: 云端刷新失败记录',
-        content: Buffer.from(content).toString('base64'),
-        branch: BRANCH,
-        sha: current.status === 200 ? current.data?.sha : undefined,
-      },
-    });
+    await githubPut(pathname, content, 'chore: 云端刷新失败记录');
   } catch (recordError) {
     log('失败记录写入失败：', recordError.message);
   }
@@ -374,26 +539,24 @@ async function sendFailureAlert(error) {
 exports.main = async (event = {}) => {
   const startedAt = Date.now();
   try {
-    // 显式发信入口：验证/补发邮件，不改数据。
-    // 但仍需载入预测存档，否则 build 出的快照没有历史批次，邮件战绩为空。
+    // 显式发信入口：人工补发（强制两封都发），不改线上快照数据。
     if (event.sendEmailNow === true) {
-      const { workspace, predRemote } = await prepareAndBuild(2, null);
+      const { workspace, predRemote, bundle } = await prepareAndBuild(2, null);
       const result = { code: 0, action: 'sendEmailNow' };
-      // 补发不改数据，但构建过程可能结算了批次，把结算结果写回以免下期又丢。
+      // 补发不改快照，但构建过程可能结算了批次，把结算结果写回以免下期又丢。
       await savePredictions(workspace, predRemote, result);
-      await sendCloudEmails(githubApi, workspace, result);
+      await deliverNotifications(workspace, bundle, result, { force: true });
       result.elapsedMs = Date.now() - startedAt;
       return result;
     }
 
     log('开始云端刷新');
     const current = await githubApi(`data/offline.json?ref=${BRANCH}`);
+    const previousText = decodeGithubFile(current);
     let previous = null;
-    if (current.status === 200 && current.data?.content) {
+    if (previousText) {
       try {
-        previous = JSON.parse(
-          Buffer.from(current.data.content, 'base64').toString('utf8'),
-        );
+        previous = JSON.parse(previousText);
       } catch {
         previous = null;
       }
@@ -416,9 +579,13 @@ exports.main = async (event = {}) => {
       return result;
     }
 
+    // 场景 A：快照与线上一致（重试窗口 / 重复触发 / 休市）
     if (previous && drawSignature(previous) === drawSignature(bundle)) {
-      log(`期号 ${bundle.latestIssue} 与线上一致，跳过提交`);
+      log(`期号 ${bundle.latestIssue} 与线上一致，跳过快照提交`);
       result.message = '无新开奖';
+      let wrote = false;
+
+      // 1) 预测存档若有变化（例如上一窗口推送快照后崩溃，没来得及保存）继续补齐
       const predFile = path.join(workspace, 'data', 'predictions.json');
       let localPredText = null;
       try {
@@ -426,9 +593,28 @@ exports.main = async (event = {}) => {
       } catch {
         localPredText = null;
       }
-      // 重试窗口/重复触发：快照与预测存档都没变化时不做任何 GitHub 写入，避免刷提交
       if (!localPredText || !predRemote?.text || localPredText !== predRemote.text) {
         await savePredictions(workspace, predRemote, result);
+        wrote = true;
+      }
+
+      // 2) 通知台账补偿：上一窗口若推送成功但发信失败/崩溃，这里自动补发且不重复
+      const notify = await deliverNotifications(workspace, bundle, result, { force: false });
+      if (notify.attempted) wrote = true;
+
+      // 3) 每日一次成功心跳：让外部看门狗能判断“今天云端确实成功跑过”
+      if (!wrote) {
+        let prior = null;
+        try {
+          const text = decodeGithubFile(await githubApi(`data/cloud-last-run.json?ref=${BRANCH}`));
+          if (text) prior = JSON.parse(text);
+        } catch {
+          prior = null;
+        }
+        if (beijingDay(prior?.lastSuccessAt) !== beijingDay(Date.now())) wrote = true;
+      }
+
+      if (wrote) {
         await writeRunRecordSafe(bundle, result);
       } else {
         result.skippedWrites = true;
@@ -437,22 +623,19 @@ exports.main = async (event = {}) => {
       return result;
     }
 
-    const pushed = await githubApi('data/offline.json', {
-      method: 'PUT',
-      body: {
-        message: `data: 云端刷新开奖快照 ${bundle.latestIssue}`,
-        content: Buffer.from(JSON.stringify(bundle)).toString('base64'),
-        branch: BRANCH,
-        sha: current.status === 200 ? current.data?.sha : undefined,
-      },
-    });
+    // 场景 B：有新开奖 → 用带冲突重试的 githubPut 推快照
+    const pushed = await githubPut(
+      'data/offline.json',
+      JSON.stringify(bundle),
+      `data: 云端刷新开奖快照 ${bundle.latestIssue}`,
+    );
     result.pushed = true;
     result.commit = pushed.data?.commit?.sha?.slice(0, 7) || null;
     result.message = '已推送到 GitHub';
-    await savePredictions(workspace, predRemote, result);
 
-    // 有新开奖才发邮件：先开奖结果，再下期预测
-    await sendCloudEmails(githubApi, workspace, result);
+    await savePredictions(workspace, predRemote, result);
+    // 先开奖结果、再下期预测；通知台账推送成功才落账，失败会在后续窗口自动补发
+    await deliverNotifications(workspace, bundle, result, { force: false });
     await writeRunRecordSafe(bundle, result);
 
     result.elapsedMs = Date.now() - startedAt;

@@ -103,6 +103,7 @@ HOST=0.0.0.0 PORT=8787 ./start.sh
 │   ├── math-engine.mjs     # 历史精算：五模型概率输出 + 在线温度校准 + log-loss 加权融合采样（唯一历史推算组）
 │   ├── build-static.mjs    # 抓取后端接口生成 GitHub Pages 静态快照
 │   ├── refresh-and-push.sh # 开奖日刷新快照并推送（nextDrawAt 闸门，--force 可强制）
+│   ├── cloud-watchdog.mjs  # 外部看门狗：检查云端当日是否有成功刷新记录
 │   └── notify.mjs         # 开奖 / 预测结果邮件通知
 ├── public/
 │   ├── index.html          # 页面结构
@@ -119,6 +120,9 @@ HOST=0.0.0.0 PORT=8787 ./start.sh
 
 ## 说明
 
-- 自动化只在开奖日（周一 / 周三 / 周六 22:30）运行；脚本还会用快照里的 `nextDrawAt` 做闸门，时间未到就直接跳过抓取与通知，休市、挪期也能自适应。
+- 自动化只在开奖日（周一 / 周三 / 周六）运行；快照里的 `nextDrawAt` 同时用于「已过开奖时间但还是旧期号」的失效检测，休市、挪期也能自适应。
+- **云端定时与可靠性**：CloudBase 云函数 `dlt-refresh` 在 22:35 主跑、22:50 / 23:10 两个备份窗口重试；每个窗口内失败再重试 2 次（间隔 20s）。抓取失败不会静默回退旧快照；失败写入 `data/cloud-last-run.json`（`status: "error"`）并在当天首次失败时发告警邮件。
+- **通知台账**：`data/cloud-notify-state.json` 记录已发出的开奖期号与预测批次，发送成功才落账；若云函数推送快照后中途失败，后续窗口会自动补发漏掉的邮件，同时不会重复发已成功的邮件。
+- **外部看门狗**：GitHub Actions `Cloud refresh watchdog` 在北京时间开奖日 23:20 检查 `data/cloud-last-run.json` 的 `lastSuccessAt` 是否为当天；若整条腾讯云链路都未执行，会失败并自动创建 GitHub Issue 告警。
 - 本项目为非官方工具，仅用于信息查询与学习。
 - 请理性购彩，未满 18 周岁禁止购彩。

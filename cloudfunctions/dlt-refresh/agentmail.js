@@ -129,33 +129,64 @@ async function loadRefreshToken(githubApi) {
   return { refreshToken: decrypt(state.cipher), sha: res.data.sha };
 }
 
-async function saveRefreshToken(githubApi, refreshToken, sha) {
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function saveRefreshToken(githubApi, refreshToken, initialSha) {
   const content = JSON.stringify(
     { cipher: encrypt(refreshToken), updatedAt: new Date().toISOString(), v: 1 },
     null,
     2,
   );
-  await githubApi(STATE_PATH, {
-    method: 'PUT',
-    body: {
-      message: 'chore: 更新云端邮件令牌（加密）',
-      content: Buffer.from(content).toString('base64'),
-      branch: 'main',
-      sha,
-    },
-  });
+  let lastError = null;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    let sha = initialSha;
+    if (attempt > 1) {
+      // 409/422 等并发冲突：重新读取最新 sha 再写，避免覆盖失败或丢密文
+      const current = await githubApi(`${STATE_PATH}?ref=main`);
+      sha = current.status === 200 ? current.data?.sha : undefined;
+    }
+    try {
+      await githubApi(STATE_PATH, {
+        method: 'PUT',
+        body: {
+          message: 'chore: 更新云端邮件令牌（加密）',
+          content: Buffer.from(content).toString('base64'),
+          branch: 'main',
+          sha,
+        },
+      });
+      return;
+    } catch (error) {
+      lastError = error;
+      log(`回写令牌密文失败（第 ${attempt}/3 次）：${error.message}`);
+      if (attempt < 3) await sleep(300 * attempt);
+    }
+  }
+  throw lastError || new Error('回写令牌密文失败');
 }
 
+/**
+ * refresh token 单次轮换：并发实例可能已把旧 token 用掉（赢家已回写新 token）。
+ * 失败时重新读取 GitHub 上的最新刷新令牌再试一次，避免重复窗口/手动补发互相踩踏。
+ */
 async function refreshAccessToken(githubApi) {
-  const { refreshToken, sha } = await loadRefreshToken(githubApi);
-  const res = await formTokenRequest(refreshToken);
-  if (res.status !== 200 || !res.data?.access_token) {
-    throw new Error(`刷新令牌失败：HTTP ${res.status} ${res.data?.error_description || res.data?.error || res.text.slice(0, 120)}`);
+  let lastError = null;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const { refreshToken, sha } = await loadRefreshToken(githubApi);
+    const res = await formTokenRequest(refreshToken);
+    if (res.status === 200 && res.data?.access_token) {
+      const nextRefresh = res.data.refresh_token || refreshToken;
+      await saveRefreshToken(githubApi, nextRefresh, sha);
+      log('令牌已刷新并回写（新 refresh 长度', nextRefresh.length, '）');
+      return res.data.access_token;
+    }
+    lastError = new Error(
+      `刷新令牌失败：HTTP ${res.status} ${res.data?.error_description || res.data?.error || res.text.slice(0, 120)}`,
+    );
+    log(`刷新令牌失败（第 ${attempt}/2 次）：`, lastError.message);
+    if (attempt < 2) await sleep(800);
   }
-  const nextRefresh = res.data.refresh_token || refreshToken;
-  await saveRefreshToken(githubApi, nextRefresh, sha);
-  log('令牌已刷新并回写（新 refresh 长度', nextRefresh.length, '）');
-  return res.data.access_token;
+  throw lastError || new Error('刷新令牌失败');
 }
 
 /** 动态获取当前账号的主 alias（改名后旧 alias_id 会失效，必须实时取） */
