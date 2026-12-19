@@ -17,10 +17,21 @@ const beijingHour = Number(
 );
 const today = beijingDay(now);
 
+function setCheckedOutput(value) {
+  if (!process.env.GITHUB_OUTPUT) return;
+  try {
+    fs.appendFileSync(process.env.GITHUB_OUTPUT, `checked=${value}\n`);
+  } catch {
+    /* 本地运行无输出文件，忽略 */
+  }
+}
+
 if (process.env.FORCE_CHECK !== '1' && beijingHour < 22) {
-  console.log(`[看门狗] 北京时间 ${today} ${beijingHour} 点，尚未到当天开奖窗口，跳过检查`);
+  console.log(`[看门狗] 北京时间 ${today} ${beijingHour} 点，尚未到开奖窗口，跳过检查`);
+  setCheckedOutput('false');
   process.exit(0);
 }
+setCheckedOutput('true');
 
 let lastRun = null;
 let snapshot = null;
@@ -35,9 +46,16 @@ try {
   console.error(`[看门狗] 无法读取 data/offline.json：${error.message}`);
 }
 
-const lastSuccessAt = lastRun?.lastSuccessAt || lastRun?.lastRunAt || '';
-const successDay = beijingDay(lastSuccessAt);
-const ok = !!lastRun && successDay === today;
+// 绝不能回退用 lastRunAt：失败记录 lastRunAt 是今天、lastSuccessAt 是 null/旧日期，
+// 若回退会把“今天失败了”误判成“今天成功过”。
+const lastSuccessAt = lastRun?.lastSuccessAt || '';
+const lastSuccessMs = Date.parse(lastSuccessAt);
+const successAgeMs = Number.isFinite(lastSuccessMs) ? now.getTime() - lastSuccessMs : NaN;
+const freshOk = Number.isFinite(successAgeMs) && successAgeMs >= -5 * 60 * 1000 && successAgeMs <= 12 * 3600 * 1000;
+// 已经过了下期开奖时间 1 小时，快照却还是旧期号（nextDrawAt 仍指向过去的开奖），说明漏抓
+const nextDrawMs = Date.parse(snapshot?.nextDrawAt || '');
+const overdue = Number.isFinite(nextDrawMs) && now.getTime() > nextDrawMs + 60 * 60 * 1000;
+const ok = !!lastRun && freshOk && !overdue;
 
 console.log(
   JSON.stringify(
@@ -45,7 +63,9 @@ console.log(
       today,
       lastRunAt: lastRun?.lastRunAt || null,
       lastSuccessAt: lastSuccessAt || null,
-      lastSuccessDay: successDay || null,
+      successAgeMinutes: Number.isFinite(successAgeMs) ? Math.round(successAgeMs / 60000) : null,
+      freshOk,
+      overdue,
       status: lastRun?.status || null,
       latestIssue: snapshot?.latestIssue || null,
       nextDrawAt: snapshot?.nextDrawAt || null,
@@ -56,12 +76,14 @@ console.log(
 );
 
 if (!ok) {
-  console.error(
-    `[看门狗] ${today} 未检测到云端成功刷新记录（lastSuccessAt=${lastSuccessAt || '无'}），可能漏发开奖/预测邮件。`,
-  );
+  const reasons = [];
+  if (!lastRun) reasons.push('缺少 cloud-last-run.json');
+  if (!freshOk) reasons.push(`lastSuccessAt 不在 12 小时有效期内（${lastSuccessAt || '无'}）`);
+  if (overdue) reasons.push(`已过 nextDrawAt 1 小时但快照仍停留在 ${snapshot?.latestIssue || '未知'} 期`);
+  console.error(`[看门狗] 云端刷新检查失败：${reasons.join('；')}`);
   if (lastRun?.status === 'error' && lastRun?.error) {
     console.error(`[看门狗] 最近错误：${lastRun.error}`);
   }
   process.exit(1);
 }
-console.log(`[看门狗] ${today} 云端刷新成功记录正常`);
+console.log(`[看门狗] 云端刷新心跳和快照均正常（${snapshot?.latestIssue || '—'} 期）`);

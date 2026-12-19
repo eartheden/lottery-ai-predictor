@@ -300,22 +300,10 @@
         </div>
 
         <details class="model-details">
-          <summary>查看形态和数学模型的回测细节</summary>
-        <div class="panel predict-god" id="godPanel">
-          <div class="explainer-head">
-            <div><h3>形态回测 · 独立模拟</h3></div>
-            <span>目标 <b id="godTarget">—</b> · 历史挖掘 · 留出回测</span>
-          </div>
-          <p class="god-intro">每条规律只用当期之前的数据定形态，回测命中率还要过单尾二项检验与 Bonferroni 校正（α=0.05/9）才会参与反推。若无规律通过，说明历史形态不足以支持外推，号码退化为势能采样。彩票是独立随机事件，仅供娱乐参考。</p>
-          <div class="god-body">
-            <div class="god-patterns" id="godPatterns"></div>
-            <div class="god-numbers" id="godNumbers"></div>
-          </div>
-        </div>
-
+          <summary>查看历史精算模型细节</summary>
         <div class="panel predict-god predict-math" id="mathPanel">
           <div class="explainer-head">
-            <div><h3>数学模型 · 独立模拟</h3></div>
+            <div><h3>历史精算 · 五模型回测</h3></div>
             <span>目标 <b id="mathTarget">—</b> · 五模型融合 · 滚动回测</span>
           </div>
           <p class="god-intro">五种数学模型各自从历史开奖给号码打分，用滚动回测决定融合权重，再按融合分数推测一组号码。模型只刻画历史统计特征，不代表未来可预测。</p>
@@ -324,7 +312,6 @@
             <div class="god-numbers" id="mathNumbers"></div>
           </div>
         </div>
-
         </details>
         <details class="model-details">
           <summary>五种策略如何选号</summary>

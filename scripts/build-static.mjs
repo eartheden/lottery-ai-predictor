@@ -157,9 +157,9 @@ async function collect() {
     analysis[limit] = data;
     console.log(`  limit=${limit} ok`);
   }
+  lap('analysis');
 
   lap('history');
-  lap('analysis');
   // 预测不再由用户在页面上手点生成：开奖结算后由后端自动出下一期，
   // 这里把自动生成结果和中奖分析一起快照进离线数据，Pages 上直接展示。
   console.log('· 拉取自动预测与中奖分析');
