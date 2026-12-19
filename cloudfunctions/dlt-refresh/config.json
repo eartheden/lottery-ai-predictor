@@ -1,9 +1,9 @@
 {
   "triggers": [
     {
-      "name": "dltDrawRefresh",
+      "name": "dltDrawRefreshV2",
       "type": "timer",
-      "config": "0 30 22 * * MON,WED,SAT *"
+      "config": "0 35 22 * * MON,WED,SAT *"
     }
   ]
 }

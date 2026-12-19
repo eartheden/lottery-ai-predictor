@@ -33,6 +33,7 @@ function runBuild(workspace) {
       env: {
         ...process.env,
         USE_SNAPSHOT: '0',
+        REQUIRE_LIVE: '1',
         SKIP_NOTIFY: '1',
         HOST: '127.0.0.1',
       },
@@ -56,6 +57,29 @@ function runBuild(workspace) {
       resolve();
     });
   });
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 抓取 + 构建，失败自动重试（官方接口在 22:30 附近偶尔整体超时）。
+ * 每次用全新 workspace，避免半成品数据污染下一次尝试。
+ */
+async function prepareAndBuild(maxAttempts = 3) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const workspace = await prepareWorkspace();
+      const predRemote = await loadPredictions(workspace);
+      await runBuild(workspace);
+      return { workspace, predRemote };
+    } catch (error) {
+      lastError = error;
+      log(`构建失败（第 ${attempt}/${maxAttempts} 次）：${error.message}`);
+      if (attempt < maxAttempts) await sleep(attempt === 1 ? 15_000 : 30_000);
+    }
+  }
+  throw lastError || new Error('构建失败');
 }
 
 async function githubApi(pathname, options = {}) {
@@ -219,14 +243,17 @@ async function sendCloudEmails(githubApi, workspace, result) {
 }
 
 // 每次运行留痕：验证 GitHub 写权限，也方便排查云端任务是否按时执行。
-async function writeRunRecord(bundle) {
+async function writeRunRecord(bundle, result = {}) {
   const pathname = 'data/cloud-last-run.json';
   const current = await githubApi(pathname);
   const content = JSON.stringify(
     {
       lastRunAt: new Date().toISOString(),
+      status: 'ok',
       issue: bundle.latestIssue,
       draws: bundle.draws.length,
+      pushed: !!result.pushed,
+      emails: result.emails || null,
       source: 'cloudbase-dlt-refresh',
     },
     null,
@@ -245,12 +272,41 @@ async function writeRunRecord(bundle) {
 
 async function writeRunRecordSafe(bundle, result) {
   try {
-    await writeRunRecord(bundle);
+    await writeRunRecord(bundle, result);
     result.runRecord = true;
   } catch (error) {
     result.runRecord = false;
     result.runRecordError = error.message;
     log('运行记录写入失败：', error.message);
+  }
+}
+
+/** 失败也写入 GitHub，避免日志服务未开通时完全静默 */
+async function writeFailureRecord(error) {
+  try {
+    const pathname = 'data/cloud-last-run.json';
+    const current = await githubApi(pathname);
+    const content = JSON.stringify(
+      {
+        lastRunAt: new Date().toISOString(),
+        status: 'error',
+        error: String(error?.message || error).slice(0, 600),
+        source: 'cloudbase-dlt-refresh',
+      },
+      null,
+      2,
+    );
+    await githubApi(pathname, {
+      method: 'PUT',
+      body: {
+        message: 'chore: 云端刷新失败记录',
+        content: Buffer.from(content).toString('base64'),
+        branch: BRANCH,
+        sha: current.status === 200 ? current.data?.sha : undefined,
+      },
+    });
+  } catch (recordError) {
+    log('失败记录写入失败：', recordError.message);
   }
 }
 
@@ -260,9 +316,7 @@ exports.main = async (event = {}) => {
     // 显式发信入口：验证/补发邮件，不改数据。
     // 但仍需载入预测存档，否则 build 出的快照没有历史批次，邮件战绩为空。
     if (event.sendEmailNow === true) {
-      const workspace = await prepareWorkspace();
-      const predRemote = await loadPredictions(workspace);
-      await runBuild(workspace);
+      const { workspace, predRemote } = await prepareAndBuild();
       const result = { code: 0, action: 'sendEmailNow' };
       // 补发不改数据，但构建过程可能结算了批次，把结算结果写回以免下期又丢。
       await savePredictions(workspace, predRemote, result);
@@ -272,9 +326,7 @@ exports.main = async (event = {}) => {
     }
 
     log('开始云端刷新');
-    const workspace = await prepareWorkspace();
-    const predRemote = await loadPredictions(workspace);
-    await runBuild(workspace);
+    const { workspace, predRemote } = await prepareAndBuild();
 
     const bundle = JSON.parse(
       await fs.readFile(path.join(workspace, 'data', 'offline.json'), 'utf8'),
@@ -328,16 +380,17 @@ exports.main = async (event = {}) => {
     result.commit = pushed.data?.commit?.sha?.slice(0, 7) || null;
     result.message = '已推送到 GitHub';
     await savePredictions(workspace, predRemote, result);
-    await writeRunRecordSafe(bundle, result);
 
     // 有新开奖才发邮件：先开奖结果，再下期预测
     await sendCloudEmails(githubApi, workspace, result);
+    await writeRunRecordSafe(bundle, result);
 
     result.elapsedMs = Date.now() - startedAt;
     log(`完成：${bundle.latestIssue} 期，提交 ${result.commit}`);
     return result;
   } catch (error) {
     log('失败：', error.message);
+    await writeFailureRecord(error);
     return {
       code: -1,
       message: error.message,

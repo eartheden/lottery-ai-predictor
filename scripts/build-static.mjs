@@ -57,7 +57,8 @@ async function waitForServer(timeoutMs = 30_000, isChildDead = () => false) {
 }
 
 async function getJson(pathname) {
-  const response = await fetch(`${BASE}${pathname}`, { signal: AbortSignal.timeout(30_000) });
+  const timeout = pathname.includes('/api/overview') ? 55_000 : 30_000;
+  const response = await fetch(`${BASE}${pathname}`, { signal: AbortSignal.timeout(timeout) });
   if (!response.ok) throw new Error(`${pathname} -> HTTP ${response.status}`);
   const data = await response.json();
   if (data?.success === false) throw new Error(`${pathname} -> ${data?.error || '上游失败'}`);
@@ -141,6 +142,9 @@ async function main() {
       await fs.mkdir(path.dirname(SNAPSHOT_FILE), { recursive: true });
       await fs.writeFile(SNAPSHOT_FILE, JSON.stringify(bundle), 'utf8');
     } else {
+      if (process.env.REQUIRE_LIVE === '1') {
+        throw new Error('实时抓取失败（REQUIRE_LIVE=1，禁止退回旧快照）');
+      }
       console.warn('\n实时抓取失败，退回仓库快照继续构建');
       bundle = await readSnapshot();
       if (!bundle) throw new Error('实时抓取失败，且仓库里没有可用快照');
