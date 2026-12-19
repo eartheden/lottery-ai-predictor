@@ -121,7 +121,22 @@ async function collect() {
       return true;
     });
   };
+  // 并发拉取必须做完整性校验：任一页被上游静默截断/返回空页时宁可报错重试，
+  // 也不能把残缺历史写进快照（会让统计与回测口径悄悄变化）。
+  for (let index = 1; index < pageLists.length; index += 1) {
+    const rawLength = pageLists[index].length;
+    const isLastPage = index === pageCount - 1;
+    if (!rawLength || (!isLastPage && rawLength !== PAGE_SIZE)) {
+      throw new Error(`历史分页第 ${index + 1} 页不完整（返回 ${rawLength} 条），保留原快照`);
+    }
+  }
   const draws = dropDup(pageLists.flat());
+  if (Number.isFinite(totalDraws) && totalDraws > 0) {
+    const expectedDraws = Math.min(totalDraws, HISTORY_PAGES * PAGE_SIZE);
+    if (draws.length !== expectedDraws) {
+      throw new Error(`历史分页数量不完整：期望 ${expectedDraws} 期，实际 ${draws.length} 期`);
+    }
+  }
   console.log(`  ${pageCount} 页并发拉取完成，共 ${draws.length} 期`);
   if (String(draws[0]?.issue) !== String(overview.game.issue) ||
       draws.some((draw, i) => i && Number(draw.issue) >= Number(draws[i - 1].issue))) {

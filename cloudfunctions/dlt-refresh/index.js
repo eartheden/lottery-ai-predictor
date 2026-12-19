@@ -45,7 +45,7 @@ function runBuild(workspace) {
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill('SIGKILL');
-    }, 110_000);
+    }, 90_000);
     child.stdout.on('data', (chunk) => {
       stdout += chunk.toString();
     });
@@ -60,7 +60,7 @@ function runBuild(workspace) {
       clearTimeout(timer);
       log(stdout.trim().split('\n').slice(-5).join(' | '));
       if (timedOut) {
-        reject(new Error('构建超时（超过 110 秒），已终止子进程'));
+        reject(new Error('构建超时（超过 90 秒），已终止子进程'));
         return;
       }
       if (code !== 0) {
@@ -109,8 +109,12 @@ async function prepareAndBuild(maxAttempts = 2, previousSnapshot = null) {
       return { workspace, predRemote, bundle: built };
     } catch (error) {
       lastError = error;
-      log(`构建失败（第 ${attempt}/${maxAttempts} 次，耗时 ${Date.now() - attemptStarted}ms）：${error.message}`);
-      if (attempt < maxAttempts) await sleep(20_000);
+      const failedAt = Date.now();
+      log(`构建失败（第 ${attempt}/${maxAttempts} 次，耗时 ${failedAt - attemptStarted}ms）：${error.message}`);
+      // 给后续保存/通知/告警留出余量，避免重试叠加逼近 300 秒函数上限被平台强杀
+      if (attempt < maxAttempts && failedAt - attemptStarted < 115_000) {
+        await sleep(20_000);
+      } else break;
     }
   }
   throw lastError || new Error('构建失败');
@@ -185,7 +189,17 @@ async function githubPut(pathname, text, message) {
     let sha;
     try {
       const current = await githubApi(`${pathname}?ref=${BRANCH}&t=${Date.now()}`);
-      if (current.status === 200) sha = current.data?.sha;
+      if (current.status === 200) {
+        // 上一次 PUT 可能已成功但响应丢失：内容已一致就不重复提交
+        try {
+          if (Buffer.from(current.data?.content || '', 'base64').toString('utf8') === text) {
+            return { status: 200, data: current.data, deduped: true };
+          }
+        } catch {
+          /* 比较失败按正常流程继续写 */
+        }
+        sha = current.data?.sha;
+      }
     } catch (error) {
       lastError = error;
       if (attempt < 4) await sleep(500 * attempt);
@@ -601,6 +615,12 @@ async function writeFailureRecord(error) {
   return shouldAlert;
 }
 
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[ch]);
+}
+
 /** 失败告警邮件（纯文本 HTML，不依赖开奖快照） */
 async function sendFailureAlert(error) {
   if (process.env.SKIP_EMAIL === '1') return;
@@ -609,8 +629,8 @@ async function sendFailureAlert(error) {
     const time = new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
     const html = `<div style="font-family:sans-serif;line-height:1.7;color:#222">
       <h2 style="color:#b91c1c">大乐透开奖推送失败</h2>
-      <p>时间：${time}</p>
-      <p>原因：${String(error?.message || error).slice(0, 500)}</p>
+      <p>时间：${escapeHtml(time)}</p>
+      <p>原因：${escapeHtml(String(error?.message || error).slice(0, 500))}</p>
       <p>系统会在后续定时窗口（22:50、23:10）自动重试；如仍失败，请查看 GitHub 仓库 <code>data/cloud-last-run.json</code>。</p>
     </div>`;
     const sent = await sendSafe(access, aliasId, {
