@@ -1,6 +1,7 @@
 {
-  "lastRunAt": "2026-12-19T14:46:58.452Z",
-  "issue": "26145",
-  "draws": 600,
+  "lastRunAt": "2026-12-19T15:11:37.605Z",
+  "status": "error",
+  "error": "GitHub API 422：Invalid request.\n\n\"sha\" wasn't supplied.",
+  "alerted": false,
   "source": "cloudbase-dlt-refresh"
 }
