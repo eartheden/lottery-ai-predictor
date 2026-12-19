@@ -26,8 +26,10 @@ function setCheckedOutput(value) {
   }
 }
 
-if (process.env.FORCE_CHECK !== '1' && beijingHour < 22) {
-  console.log(`[看门狗] 北京时间 ${today} ${beijingHour} 点，尚未到开奖窗口，跳过检查`);
+// 定时触发（含 Actions 延迟到次日凌晨）必须始终检查；只有白天手动测试才跳过
+const isScheduled = process.env.GITHUB_EVENT_NAME === 'schedule';
+if (!isScheduled && process.env.FORCE_CHECK !== '1' && beijingHour < 22) {
+  console.log(`[看门狗] 北京时间 ${today} ${beijingHour} 点，尚未到开奖窗口，手动触发跳过检查`);
   setCheckedOutput('false');
   process.exit(0);
 }
