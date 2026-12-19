@@ -16,6 +16,16 @@
           "name": "dltDrawRefreshV2",
           "type": "timer",
           "config": "0 35 22 * * MON,WED,SAT *"
+        },
+        {
+          "name": "dltDrawRefreshV2Backup1",
+          "type": "timer",
+          "config": "0 50 22 * * MON,WED,SAT *"
+        },
+        {
+          "name": "dltDrawRefreshV2Backup2",
+          "type": "timer",
+          "config": "0 10 23 * * MON,WED,SAT *"
         }
       ]
     }
