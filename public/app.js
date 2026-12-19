@@ -67,7 +67,6 @@
       analysisLimit: 50,
       activeBatch: null,
       batches: [],
-      godPrediction: null,
       mathPrediction: null,
       latestIssue: null,
       nextIssue: null,
@@ -121,10 +120,6 @@
       'predictStatus',
       'predictResults',
       'predictHistory',
-      'godPanel',
-      'godTarget',
-      'godPatterns',
-      'godNumbers',
       'mathPanel',
       'mathTarget',
       'mathModels',
@@ -1086,7 +1081,6 @@
     prediction.generatedAt = batch?.createdAt ? new Date(batch.createdAt) : null;
     prediction.methods = batch?.methods || [];
     prediction.analysis = data?.analysis || prediction.analysis || null;
-    prediction.godPrediction = data?.godPrediction || null;
     prediction.mathPrediction = data?.mathPrediction || null;
     prediction.analysisLimit = batch?.analysisLimit || state.analysisLimit;
     prediction.currentBatch = batch;
@@ -1102,8 +1096,8 @@
       renderPredictions();
       renderPredictionAnalysis();
       renderPredictHistory();
-      renderGodPanel();
       renderMathPanel();
+      loadSimulation();
       return data;
     } catch (error) {
       if (!silent) showToast(error.message || '预测记录加载失败', 'error');
@@ -1169,7 +1163,7 @@
   }
 
   function versionOf(batch) {
-    return ['v3', 'v3.1', 'v3.2', 'v3.3', 'v3.4', 'v3.5'].includes(batch.seed) ? batch.seed.toUpperCase() : '历史版';
+    return ['v3', 'v3.1', 'v3.2', 'v3.3', 'v3.4', 'v3.5', 'v3.6'].includes(batch.seed) ? batch.seed.toUpperCase() : '历史版';
   }
 
   function renderPredictions(expanded = false) {
@@ -1265,74 +1259,38 @@
       .join('');
   }
 
-  function renderGodPanel() {
-    if (!refs.godPanel || !refs.godPatterns || !refs.godNumbers) return;
-    const god = state.prediction.godPrediction;
-    if (!god) {
-      refs.godPatterns.innerHTML = '<div class="history-empty-note">规律分析暂不可用，稍后刷新重试。</div>';
-      refs.godNumbers.innerHTML = '';
-      return;
+  let simulationIssue = null;
+  async function loadSimulation() {
+    const issue = state.overview?.game?.issue;
+    if (!issue || simulationIssue === issue || state.view !== 'predict') return;
+    simulationIssue = issue;
+    const range = $('#simulationRange');
+    const table = $('#simulationTable');
+    range.textContent = '正在更新回测…';
+    table.textContent = '';
+    try {
+      const res = await fetch(new URL('simulation.json', document.baseURI), { cache: 'no-store', signal: fetchTimeout(90000) });
+      if (!res.ok) throw new Error();
+      const report = await res.json();
+      if (simulationIssue !== issue) return;
+      if (String(report.last) !== String(issue)) throw new Error();
+      const rows = report.strategies.map(row => {
+        const zones = [row.front, row.back];
+        const result = zones.map((zone, i) => zone.pValue < report.alpha
+          ? (i ? '后区' : '前区') + (zone.z > 0 ? '显著偏高' : '显著偏低') : '').filter(Boolean);
+        return `<tr><td>${escapeHtml(METHODS[row.method]?.label || row.method)}</td>
+          <td>${Number(row.picks)}</td><td>${row.front.observed.toFixed(3)}</td><td>${row.front.pValue.toFixed(4)}</td>
+          <td>${row.back.observed.toFixed(3)}</td><td>${row.back.pValue.toFixed(4)}</td>
+          <td>${Number(row.wins)}</td><td>${result.join('、') || '未见显著差异'}</td></tr>`;
+      });
+      range.textContent = report.version.toUpperCase() + ' · ' + report.first + ' 至 ' + report.last + ' 期';
+      table.innerHTML = `<table class="history-table"><thead><tr><th>策略</th><th>组数</th><th>前区均值</th><th>前区 p</th>
+        <th>后区均值</th><th>后区 p</th><th>中奖组数</th><th>与随机基线比较</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
+    } catch {
+      if (simulationIssue !== issue) return;
+      simulationIssue = null;
+      range.textContent = '本期回测暂不可用，请稍后刷新';
     }
-    const pct = (value) => `${(Number(value || 0) * 100).toFixed(1)}%`;
-    if (refs.godTarget) {
-      refs.godTarget.textContent = god.targetIssue ? `第 ${god.targetIssue} 期` : '下期';
-    }
-    const rows = (god.patterns || [])
-      .map((item) => {
-        const valid = item.valid && item.dominant;
-        const pText =
-          item.pValue == null
-            ? '—'
-            : Number(item.pValue) < 0.001
-              ? '<0.001'
-              : Number(item.pValue).toFixed(3);
-        return `<tr class="${valid ? 'is-valid' : ''}">
-          <td><b>${escapeHtml(item.label)}</b></td>
-          <td>${escapeHtml(String(item.dominant ?? '—'))}</td>
-          <td>${pct(item.rate)}</td>
-          <td>${pct(item.baseline)}</td>
-          <td>${item.lift ? `${Number(item.lift).toFixed(2)}×` : '—'}</td>
-          <td>${pText}</td>
-          <td>${valid ? '<span class="pill is-win">通过</span>' : '<span class="pill is-lose">未通过</span>'}</td>
-        </tr>`;
-      })
-      .join('');
-    refs.godPatterns.innerHTML = `
-      <div class="god-meta">
-        样本 <b>${Number(god.sampleSize) || 0}</b> 期 · 留出回测 <b>${Number(god.backtestSize) || 0}</b> 期 ·
-        通过检验 <b>${(god.effective || []).length}</b> 条${god.patterns?.[0]?.correctedAlpha ? ` · 显著性阈值 <b>${god.patterns[0].correctedAlpha}</b>` : ''}${
-          god.potential ? ` · 势能校准 β<sub>前</sub> <b>${god.potential.frontBeta}</b> / β<sub>后</sub> <b>${god.potential.backBeta}</b>` : ''
-        }
-      </div>
-      <div class="table-wrap">
-        <table class="history-table god-table">
-          <thead><tr><th>形态维度</th><th>当前形态</th><th>回测命中率</th><th>随机基线</th><th>提升</th><th>校正 p 值</th><th>结论</th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </div>`;
-    refs.godNumbers.innerHTML = (god.numbers || [])
-      .map((pick, index) => {
-        const frontHtml = (pick.front || [])
-          .map((n) => ballHtml(pad2(n), 'red', 'sm'))
-          .join('');
-        const backHtml = (pick.back || [])
-          .map((n) => ballHtml(pad2(n), 'blue', 'sm'))
-          .join('');
-        const rules = (pick.rules || [])
-          .map(
-            (rule) =>
-              `<span class="god-rule">${escapeHtml(rule.label)} ${escapeHtml(String(rule.value))}` +
-              ` · ${pct(rule.rate)} / ${pct(rule.baseline)}</span>`,
-          )
-          .join('');
-        return `<article class="god-pick" style="--i:${index}">
-          <div class="god-pick-head"><span>模拟 ${index + 1} 组</span><span>和值 ${pick.features?.sum ?? '—'} · 跨度 ${pick.features?.span ?? '—'}</span></div>
-          <div class="pred-row"><span>前区</span><div class="balls">${frontHtml}</div></div>
-          <div class="pred-row"><span>后区</span><div class="balls">${backHtml}</div></div>
-          <div class="god-rules">${rules || '<span class="god-rule">暂无经检验有效的规律，本组按势能采样</span>'}</div>
-        </article>`;
-      })
-      .join('');
   }
 
   function renderMathPanel() {
@@ -1375,13 +1333,14 @@
           <tbody>${rows}</tbody>
         </table>
       </div>`;
-    const pick = (math.numbers || [])[0];
+    const archived = state.prediction.activeBatch;
+    const pick = archived?.targetIssue === math.targetIssue && archived.results.find(row => row.method === 'math');
     refs.mathNumbers.innerHTML = pick
       ? `<article class="god-pick">
-          <div class="god-pick-head"><span>模型模拟组合</span><span>主导 ${escapeHtml(pick.leader || '—')}</span></div>
+          <div class="god-pick-head"><span>历史精算 · 存档组合</span><span>${escapeHtml(versionOf(archived))}</span></div>
           <div class="pred-row"><span>前区</span><div class="balls">${(pick.front || []).map((n) => ballHtml(pad2(n), 'red', 'sm')).join('')}</div></div>
           <div class="pred-row"><span>后区</span><div class="balls">${(pick.back || []).map((n) => ballHtml(pad2(n), 'blue', 'sm')).join('')}</div></div>
-          <div class="god-rules"><span class="god-rule">融合 Top：${(pick.topFront || []).map((n) => pad2(n)).join(' ')} + ${(pick.topBack || []).map((n) => pad2(n)).join(' ')}</span></div>
+          <div class="god-rules"><span class="god-rule">融合 Top：${(math.numbers?.[0]?.topFront || []).map((n) => pad2(n)).join(' ')} + ${(math.numbers?.[0]?.topBack || []).map((n) => pad2(n)).join(' ')}</span></div>
         </article>`
       : '';
   }
@@ -1460,28 +1419,24 @@
       refs.predictionAnalysis.textContent = '还没有已结算的存档。';
       return;
     }
-    // 超几何解析基线：前区均值 5/35=0.7143，单注方差 0.5402；
-    // 只有 |z|>2.576（双侧 p<0.005，5 组策略 Bonferroni 近似）才标记为显著。
+    // 各版实际存档的策略数与每期组数不同，只展示描述统计。
     const FRONT_BASE = 25 / 35;
     const FRONT_VAR = 5 * (5 / 35) * (30 / 35) * (30 / 34);
     const rows = [...totals].map(([name, row]) => {
       const avg = row.front / row.count;
       const z = (avg - FRONT_BASE) / Math.sqrt(FRONT_VAR / row.count);
-      const enough = row.count >= 20;
-      const sig = enough && Math.abs(z) > 2.576;
-      const judge = !enough ? '样本不足' : sig ? '<span class="pill is-win">显著</span>' : '与随机无差异';
       return `<tr>
       <td>${escapeHtml(name)}</td><td>${row.count}</td>
       <td>${avg.toFixed(2)}</td><td>${(avg / FRONT_BASE).toFixed(2)}×</td><td>${z >= 0 ? '+' : ''}${z.toFixed(2)}</td>
       <td>${(row.back / row.count).toFixed(2)}</td>
-      <td>${row.wins}</td><td>${(100 * row.wins / row.count).toFixed(1)}%</td><td>${judge}</td></tr>`;
+      <td>${row.wins}</td><td>${(100 * row.wins / row.count).toFixed(1)}%</td></tr>`;
     }).join('');
     refs.predictionAnalysis.innerHTML = `
       <div class="table-wrap"><table class="history-table analysis-table">
-        <thead><tr><th>版本与策略</th><th>组数</th><th>平均中前区</th><th>前区提升</th><th>前区 z</th><th>平均中后区</th><th>中奖组数</th><th>中奖占比</th><th>显著性</th></tr></thead>
+        <thead><tr><th>版本与策略</th><th>组数</th><th>平均中前区</th><th>前区提升</th><th>前区 z</th><th>平均中后区</th><th>中奖组数</th><th>中奖占比</th></tr></thead>
         <tbody>${rows}</tbody>
       </table></div>
-      <p class="analysis-note">均匀随机解析基线：前区每组均值 0.714 个、后区 0.333 个。z 为相对基线的标准分（|z|&gt;2.576 约双侧 p&lt;0.005）；样本不足 20 期时不作结论。命中波动高于基线多半是样本噪声，别把运气当规律。</p>`;
+      <p class="analysis-note">随机基线为每组前区 0.714 个、后区 0.333 个。不同版本覆盖的期数不同，同一期多组共享开奖结果。此表只展示真实存档的描述统计，显著性检验见下方滚动模拟。</p>`;
   }
 
   function prizeTableHtml(draw) {
@@ -1653,6 +1608,7 @@
         loadAnalysis(state.analysisLimit, { force: true, silent: true });
       }
     }
+    if (view === 'predict') loadSimulation();
     if (view === 'predict' && !state.prediction.loaded) loadPredictions();
     if (scroll) window.scrollTo({ top: 0, behavior: 'smooth' });
     try {

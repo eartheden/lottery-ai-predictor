@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, cp, rm, readFile, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createRequire } from 'node:module';
+const root = fileURLToPath(new URL('../', import.meta.url));
+const require = createRequire(import.meta.url);
+
+test('云端构建、通知失败补发、同期开奖修复、回退保护和试跑隔离', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'dlt-flow-'));
+  t.after(() => rm(dir, { recursive:true, force:true }));
+  const fn = join(root, 'cloudfunctions/dlt-refresh');
+  for (const file of ['index.js','agentmail.js','package.json']) await cp(join(fn,file), join(dir,file));
+  for (const file of ['server.mjs','package.json','public','scripts']) await cp(join(root,file), join(dir,'app',file), { recursive:true });
+  const source = JSON.parse(await readFile(join(root,'data/offline.json')));
+  const archive = structuredClone(source.prediction.batches);
+  const latest = source.latestIssue;
+  const active = source.prediction.activeBatch;
+  const data = { 'data/predictions.json': {batches:archive} };
+  const outbox = [];
+  const original = { ...process.env };
+  t.after(() => { process.env = original; });
+  process.env.GITHUB_TOKEN = 'fake';
+  process.env.SKIP_EMAIL = '0';
+  process.env.DLT_TEST_SOURCE = join(dir, 'source.json');
+  process.env.NODE_OPTIONS = '--require="' + join(root,'test/upstream.cjs') + '"';
+  await writeFile(process.env.DLT_TEST_SOURCE, JSON.stringify(source));
+  const clock = Date.parse(source.nextDrawAt) - 3600000;
+  t.mock.method(Date, 'now', () => clock);
+  const timer = global.setTimeout;
+  t.mock.method(global, 'setTimeout', (cb, ms, ...args) => timer(cb, ms === 20000 ? 0 : ms, ...args));
+  let writes = 0;
+  t.mock.method(global, 'fetch', async (url, init) => {
+    const file = new URL(url).pathname.split('/contents/')[1];
+    if (init.method === 'PUT') {
+      data[file] = JSON.parse(Buffer.from(JSON.parse(init.body).content, 'base64'));
+      writes++;
+      return Response.json({commit:{sha:'test'},content:{sha:'test'}});
+    }
+    if (!data[file]) return new Response(null, {status:404});
+    return Response.json({content:Buffer.from(JSON.stringify(data[file])).toString('base64'),sha:'test'});
+  });
+  const mail = require(join(dir, 'agentmail.js'));
+  mail.getAccessToken = async () => ({});
+  mail.sendSafe = async (_, __, m) => {
+    outbox.push(m.subject);
+    return {sent:outbox.length !== 2};
+  };
+  const { main } = require(join(dir, 'index.js'));
+  const run = await main();
+  assert.equal(run.code, -1, JSON.stringify(run));
+  assert.equal(data['data/cloud-last-run.json'].status, 'email_failed');
+  assert.equal(data['data/cloud-notify-state.json'].lastResultIssue, latest);
+  assert.equal(outbox.length, 2);
+  assert.equal((await main()).code, 0);
+  assert.equal(data['data/cloud-notify-state.json'].lastPredictionBatchId, active.id);
+  assert.deepEqual(outbox.slice(1), [outbox[1],outbox[1]]);
+  assert.equal(data['data/cloud-last-run.json'].status, 'ok');
+  delete data['data/cloud-snapshot-meta.json'];
+  data['data/offline.json'].prediction = null;
+  assert.equal((await main()).pushed, true);
+  assert.equal(data['data/offline.json'].prediction.activeBatch.id, active.id);
+  assert.equal(outbox.length, 3);
+  const before = writes;
+  assert.equal((await main({dryRun:true, sendEmailNow:true})).code, 0);
+  source.draws.shift();
+  await writeFile(process.env.DLT_TEST_SOURCE, JSON.stringify(source));
+  assert.match((await main({dryRun:true})).message, /回退|未结算|不一致|落后/);
+  source.draws[0].resultText = '';
+  await writeFile(process.env.DLT_TEST_SOURCE, JSON.stringify(source));
+  assert.equal((await main({dryRun:true})).code, -1);
+  assert.equal(writes, before);
+  assert.equal(outbox.length, 3);
+});

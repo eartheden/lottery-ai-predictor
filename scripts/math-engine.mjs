@@ -195,7 +195,8 @@ function walkForwardModel(fn, draws, range, groupIndex) {
   let total = 0;
   let done = 0;
 
-  for (let i = 0; i < rounds; i += 1) {
+  // 输入最新期在前。在线校准必须从最早的验证期走到最新一期。
+  for (let i = rounds - 1; i >= 0; i -= 1) {
     const train = draws.slice(i + 1, i + 1 + TRAIN_WINDOW);
     if (train.length < 30) break;
     const actual = ballsOf(draws[i], groupIndex);
@@ -427,8 +428,7 @@ export function toPublicMathPrediction(analysis, group, options = {}) {
 /** 一步到位：页面 / 快照用的模型集成报告 */
 export function buildMathPrediction(draws, options = {}) {
   const analysis = analyzeMath(draws);
-  const random = mulberry32(hashString(`${options.targetIssue || 'math'}|models`));
-  const group = pickMathNumber(analysis, random);
+  const group = mathPickForIssue(analysis, options.targetIssue || 'math');
   return toPublicMathPrediction(analysis, group, options);
 }
 

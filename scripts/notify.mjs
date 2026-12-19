@@ -22,6 +22,7 @@
  *   node scripts/notify.mjs --push-status failed   # 在邮件里带上推送状态
  */
 import fs from 'node:fs';
+import integrity from './integrity.cjs';
 import path from 'node:path';
 import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
@@ -244,6 +245,7 @@ function button(label, href) {
 }
 
 function buildMessage(snapshot) {
+  integrity.drawKey(snapshot?.overview?.game);
   const game = snapshot?.overview?.game || {};
   const issue = String(game.issue || snapshot?.latestIssue || '');
   const { front, back } = ballsOf(game);

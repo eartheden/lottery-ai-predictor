@@ -4,6 +4,7 @@
  *
  * 安全约定：不返回 event/context/process.env；GITHUB_TOKEN 只用于服务端调用。
  */
+const { createHash } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -11,6 +12,8 @@ const path = require('node:path');
 const { sendSafe, getAccessToken } = require('./agentmail');
 
 const APP_DIR = path.join(__dirname, 'app');
+const integrity = require(require('node:fs').existsSync(path.join(APP_DIR, 'scripts/integrity.cjs'))
+  ? './app/scripts/integrity.cjs' : '../../scripts/integrity.cjs');
 const REPO = process.env.GITHUB_REPO || 'eartheden/lottery-ai-predictor';
 const BRANCH = process.env.GITHUB_BRANCH || 'main';
 
@@ -24,6 +27,10 @@ async function prepareWorkspace() {
   const workspace = path.join(base, 'app');
   await fs.cp(APP_DIR, workspace, { recursive: true });
   return workspace;
+}
+
+async function cleanup(workspace) {
+  await fs.rm(path.dirname(workspace), { recursive: true, force: true }).catch(e => log('清理临时目录失败', e.message));
 }
 
 function runBuild(workspace) {
@@ -82,8 +89,9 @@ async function prepareAndBuild(maxAttempts = 2, previousSnapshot = null) {
   let lastError = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     const attemptStarted = Date.now();
+    let workspace;
     try {
-      const workspace = await prepareWorkspace();
+      workspace = await prepareWorkspace();
       const prepMs = Date.now() - attemptStarted;
       const predRemote = await loadPredictions(workspace);
       const loadMs = Date.now() - attemptStarted - prepMs;
@@ -93,21 +101,21 @@ async function prepareAndBuild(maxAttempts = 2, previousSnapshot = null) {
       const built = JSON.parse(
         await fs.readFile(path.join(workspace, 'data', 'offline.json'), 'utf8'),
       );
-      if (!built?.latestIssue || !Array.isArray(built.draws)) {
-        throw new Error('生成的快照缺少期号或开奖列表');
+      integrity.assertSnapshot(built);
+      integrity.assertProgress(previousSnapshot, built);
+      const priorBatches = predRemote.text ? JSON.parse(predRemote.text).batches : [];
+      if (priorBatches.some(b => Number(b.baseIssue) > Number(built.latestIssue) ||
+          (b.status === 'settled' && Number(b.targetIssue) > Number(built.latestIssue)))) {
+        throw new Error('开奖期号落后于预测存档');
       }
-      // 已过下期开奖时间却仍只抓到旧期号：视为上游未更新，进入重试而不是静默“无新开奖”
-      if (previousSnapshot && snapshotSignature(previousSnapshot) === snapshotSignature(built)) {
-        const dueAt = Date.parse(previousSnapshot.nextDrawAt || '') + 10 * 60 * 1000;
-        if (Number.isFinite(dueAt) && Date.now() > dueAt) {
-          throw new Error(
-            `已过开奖时间（${previousSnapshot.nextDrawAt}）但上游仍只返回 ${built.latestIssue} 期，可能尚未更新`,
-          );
-        }
+      const archive = JSON.parse(await fs.readFile(path.join(workspace, 'data', 'predictions.json'), 'utf8'));
+      if (JSON.stringify(archive.batches) !== JSON.stringify(built.prediction.batches)) {
+        throw new Error('预测存档落盘与快照不一致');
       }
       log(`构建成功（第 ${attempt}/${maxAttempts} 次，耗时 ${Date.now() - attemptStarted}ms）`);
       return { workspace, predRemote, bundle: built };
     } catch (error) {
+      if (workspace) await cleanup(workspace);
       lastError = error;
       const failedAt = Date.now();
       log(`构建失败（第 ${attempt}/${maxAttempts} 次，耗时 ${failedAt - attemptStarted}ms）：${error.message}`);
@@ -182,13 +190,13 @@ async function githubApi(pathname, options = {}) {
  * 文件写入统一入口：每次重新读取最新 sha；遇到 409/422（并行提交冲突）
  * 重读 sha 重新应用变更，而不是盲目重发旧 sha。
  */
-async function githubPut(pathname, text, message) {
+async function githubPut(pathname, text, message, guard) {
   const content = Buffer.from(text).toString('base64');
   let lastError = null;
   for (let attempt = 1; attempt <= 4; attempt += 1) {
-    let sha;
+    let sha, current;
     try {
-      const current = await githubApi(`${pathname}?ref=${BRANCH}&t=${Date.now()}`);
+      current = await githubApi(`${pathname}?ref=${BRANCH}&t=${Date.now()}`);
       if (current.status === 200) {
         // 上一次 PUT 可能已成功但响应丢失：内容已一致就不重复提交
         try {
@@ -206,6 +214,8 @@ async function githubPut(pathname, text, message) {
       continue;
     }
     let response;
+    // 每次重读 SHA 后也要重验业务前提，不能用旧结果覆盖并发写入。
+    if (guard) guard(current);
     try {
       response = await githubFetch(pathname, {
         method: 'PUT',
@@ -234,13 +244,26 @@ async function githubPut(pathname, text, message) {
   throw lastError || new Error(`写入 ${pathname} 失败`);
 }
 
-function drawSignature(bundle) {
-  return `${bundle?.latestIssue || ''}|${JSON.stringify(bundle?.draws?.[0] || null)}`;
+function snapshotSignature(bundle) {
+  if (!bundle?.draws) return bundle?.snapshotHash || '';
+  // 排除本次构建的时间戳和衰减权重，保留号码、结算、奖级及下期开奖时间。
+  const data = [bundle.latestIssue, bundle.nextDrawAt, bundle.overview?.game,
+    bundle.prediction?.activeBatch, bundle.prediction?.batches, bundle.prediction?.mathPrediction];
+  return createHash('sha256').update(JSON.stringify(data)).digest('hex');
 }
 
-function snapshotSignature(value) {
-  if (typeof value?.drawSignature === 'string' && value.drawSignature) return value.drawSignature;
-  return drawSignature(value);
+function guardSnapshot(current, bundle) {
+  if (current.status === 404) return;
+  const text = decodeGithubFile(current);
+  if (!text) throw new Error('无法核实线上快照，停止覆盖');
+  const prior = JSON.parse(text);
+  integrity.assertProgress(prior, bundle);
+  if (String(prior.latestIssue) === String(bundle.latestIssue)) {
+    const priorBatch = prior.prediction?.activeBatch;
+    if (priorBatch?.results?.length && priorBatch.id !== bundle.prediction.activeBatch.id) {
+      throw new Error('同一期已有其他预测批次，停止覆盖');
+    }
+  }
 }
 
 /**
@@ -262,7 +285,7 @@ async function loadPreviousSnapshot() {
     const metaText = decodeGithubFile(metaRemote);
     if (metaText) {
       const meta = JSON.parse(metaText);
-      if (meta?.latestIssue && meta?.drawSignature) {
+      if (meta?.latestIssue && meta?.snapshotHash && meta?.nextDrawAt) {
         log('已读取云端快照摘要（轻量）');
         return { previous: meta, fromMeta: true };
       }
@@ -274,13 +297,8 @@ async function loadPreviousSnapshot() {
   const current = await githubApi(`data/offline.json?ref=${BRANCH}`);
   const previousText = decodeGithubFile(current);
   let previous = null;
-  if (previousText) {
-    try {
-      previous = JSON.parse(previousText);
-    } catch {
-      previous = null;
-    }
-  }
+  if (previousText) previous = JSON.parse(previousText);
+  else if (current.status !== 404) throw new Error('线上快照读取失败');
   log(`回退读取完整快照耗时 ${Date.now() - startedAt}ms`);
   return { previous, fromMeta: false };
 }
@@ -289,7 +307,7 @@ async function saveSnapshotMeta(bundle, result = {}) {
   const meta = {
     latestIssue: String(bundle.latestIssue || ''),
     nextDrawAt: bundle.nextDrawAt || null,
-    drawSignature: drawSignature(bundle),
+    snapshotHash: snapshotSignature(bundle),
     updatedAt: new Date().toISOString(),
   };
   try {
@@ -303,21 +321,20 @@ async function saveSnapshotMeta(bundle, result = {}) {
 }
 
 async function loadPredictions(workspace) {
-  const remote = await githubApi('data/predictions.json');
+  const remote = await githubApi(`data/predictions.json?ref=${BRANCH}`);
   const file = path.join(workspace, 'data', 'predictions.json');
   if (remote.status === 200 && remote.data?.content) {
     const text = Buffer.from(remote.data.content, 'base64').toString('utf8');
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, text, 'utf8');
-    let count = 0;
-    try {
-      count = (JSON.parse(text)?.batches || []).length;
-    } catch {
-      /* 存档损坏也照常交给 server 兜底重建 */
-    }
+    const batches = JSON.parse(text)?.batches;
+    if (!Array.isArray(batches)) throw new Error('远端预测存档格式异常');
+    const count = batches.length;
+    if (!count) throw new Error('远端预测存档为空，停止覆盖');
     log(`已载入预测存档：${count} 个批次`);
     return { status: remote.status, sha: remote.data?.sha, text };
   }
+  if (remote.status !== 404) throw new Error('无法读取远端预测存档，停止写入');
   // GitHub 还没有存档（首次部署）：保留打包进 workspace 的种子存档，
   // 里面带着上一批 pending 号码，让 server 能立刻结算并写回 GitHub。
   let seeded = false;
@@ -333,24 +350,9 @@ async function loadPredictions(workspace) {
 
 async function savePredictions(workspace, remote, result) {
   const file = path.join(workspace, 'data', 'predictions.json');
-  let text;
-  try {
-    text = await fs.readFile(file, 'utf8');
-  } catch {
-    result.predictionsSaved = false;
-    return;
-  }
-  let batches = [];
-  try {
-    batches = JSON.parse(text)?.batches || [];
-  } catch {
-    result.predictionsSaved = false;
-    return;
-  }
-  if (!Array.isArray(batches) || !batches.length) {
-    result.predictionsSaved = false;
-    return;
-  }
+  const text = await fs.readFile(file, 'utf8');
+  const batches = JSON.parse(text)?.batches;
+  if (!Array.isArray(batches) || !batches.length) throw new Error('预测存档不可用');
   const latestTarget = batches[0]?.targetIssue || '';
   if (remote?.text === text) {
     result.predictionsSaved = true;
@@ -358,7 +360,9 @@ async function savePredictions(workspace, remote, result) {
     result.predictionsBatches = batches.length;
     return;
   }
-  await githubPut('data/predictions.json', text, `chore: 云端更新预测存档 ${latestTarget}`);
+  await githubPut('data/predictions.json', text, `chore: 云端更新预测存档 ${latestTarget}`, current => {
+    if (current.data?.sha !== remote.sha) throw new Error('预测存档已被其他任务更新，等待重新构建');
+  });
   result.predictionsSaved = true;
   result.predictionsBatches = batches.length;
 }
@@ -421,16 +425,20 @@ async function loadNotifyState() {
     try {
       state = { ...state, ...JSON.parse(text) };
     } catch {
-      /* 损坏则从空状态开始，宁可补发不漏发 */
+      throw new Error('通知台账损坏，停止重复发送');
     }
   }
-  return { state, exists: remote.status === 200 };
+  if (remote.status === 200 && !text) throw new Error('通知台账不可读');
+  return { state, sha: remote.data?.sha };
 }
 
-async function saveNotifyState(state) {
+async function saveNotifyState(state, sha) {
   const next = { ...state, updatedAt: new Date().toISOString() };
-  await githubPut(NOTIFY_STATE_PATH, JSON.stringify(next, null, 2), 'chore: 更新云端通知状态');
+  const saved = await githubPut(NOTIFY_STATE_PATH, JSON.stringify(next, null, 2), 'chore: 更新云端通知状态', current => {
+    if (current.data?.sha !== sha) throw new Error('通知台账已被并发修改');
+  });
   state.updatedAt = next.updatedAt;
+  return saved.data?.content?.sha || saved.data?.sha;
 }
 
 /**
@@ -454,7 +462,9 @@ async function deliverNotifications(workspace, bundle, result, { force = false }
   result.emails = result.emails || {};
 
   try {
-    const { state } = await loadNotifyState();
+    let { state, sha } = await loadNotifyState();
+    if (Number(state.lastResultIssue) > Number(issue)) throw new Error('禁止回退通知期号');
+    if (!batchId) throw new Error('缺少下期预测，停止发送');
     const needResult = force || String(state.lastResultIssue || '') !== issue;
     const needPrediction = !!activeBatch && (force || String(state.lastPredictionBatchId || '') !== batchId);
 
@@ -470,7 +480,8 @@ async function deliverNotifications(workspace, bundle, result, { force = false }
     // 1) 开奖结果先发
     if (needResult) {
       const m = await buildOnce();
-      if (m.result?.html) {
+      if (!m.result?.html) throw new Error('开奖邮件组稿失败');
+      {
         attempted = true;
         const { access, aliasId } = await authOnce();
         const sent = await sendSafe(access, aliasId, {
@@ -482,7 +493,7 @@ async function deliverNotifications(workspace, bundle, result, { force = false }
           state.lastResultIssue = issue;
           state.lastResultTitle = m.result.title;
           state.lastResultSentAt = new Date().toISOString();
-          await saveNotifyState(state);
+          sha = await saveNotifyState(state, sha);
         }
       }
     } else {
@@ -499,7 +510,8 @@ async function deliverNotifications(workspace, bundle, result, { force = false }
         result.emails.predictionSkipped = 'no_active_batch';
       } else {
         const m = await buildOnce();
-        if (m.prediction?.html) {
+        if (!m.prediction?.html) throw new Error('预测邮件组稿失败');
+        {
           attempted = true;
           const { access, aliasId } = await authOnce();
           const sent = await sendSafe(access, aliasId, {
@@ -511,7 +523,7 @@ async function deliverNotifications(workspace, bundle, result, { force = false }
             state.lastPredictionBatchId = batchId;
             state.lastPredictionTitle = m.prediction.title;
             state.lastPredictionSentAt = new Date().toISOString();
-            await saveNotifyState(state);
+            sha = await saveNotifyState(state, sha);
           }
         }
       }
@@ -522,6 +534,10 @@ async function deliverNotifications(workspace, bundle, result, { force = false }
     log('邮件环节异常：', error.message);
     result.emails.error = error.message;
     attempted = true;
+  }
+  if (result.emails.error || ['result', 'prediction'].some(k => result.emails[k]?.sent === false)) {
+    result.code = -1;
+    result.message = '通知失败，等待下一窗口补发';
   }
   return { attempted };
 }
@@ -592,8 +608,8 @@ async function writeFailureRecord(error) {
       }
     }
     const today = beijingDay(Date.now());
-    if (prior?.lastRunAt && beijingDay(prior.lastRunAt) === today) {
-      shouldAlert = false; // 当天已有记录（此前成功或已告警过）
+    if (prior?.status === 'error' && prior?.lastRunAt && beijingDay(prior.lastRunAt) === today) {
+      shouldAlert = false; // 当天此前已经出现过失败
     }
     const content = JSON.stringify(
       {
@@ -645,10 +661,13 @@ async function sendFailureAlert(error) {
 
 exports.main = async (event = {}) => {
   const startedAt = Date.now();
+  let work;
   try {
+    const { previous, fromMeta } = await loadPreviousSnapshot();
+    const { workspace, predRemote, bundle } = await prepareAndBuild(2, previous);
+    work = workspace;
     // 显式发信入口：人工补发（强制两封都发），不改线上快照数据。
-    if (event.sendEmailNow === true) {
-      const { workspace, predRemote, bundle } = await prepareAndBuild(2, null);
+    if (event.sendEmailNow === true && !event.dryRun) {
       const result = { code: 0, action: 'sendEmailNow' };
       // 补发不改快照，但构建过程可能结算了批次，把结算结果写回以免下期又丢。
       await savePredictions(workspace, predRemote, result);
@@ -658,8 +677,6 @@ exports.main = async (event = {}) => {
     }
 
     log('开始云端刷新');
-    const { previous, fromMeta } = await loadPreviousSnapshot();
-    const { workspace, predRemote, bundle } = await prepareAndBuild(2, previous);
 
     const result = {
       code: 0,
@@ -715,7 +732,7 @@ exports.main = async (event = {}) => {
         } catch {
           prior = null;
         }
-        if (beijingDay(prior?.lastSuccessAt) !== beijingDay(Date.now())) wrote = true;
+        if (prior?.status !== 'ok' || prior?.issue !== bundle.latestIssue || beijingDay(prior?.lastSuccessAt) !== beijingDay(Date.now())) wrote = true;
       }
 
       if (wrote) {
@@ -728,16 +745,17 @@ exports.main = async (event = {}) => {
     }
 
     // 场景 B：有新开奖 → 用带冲突重试的 githubPut 推快照
+    await savePredictions(workspace, predRemote, result);
     const pushed = await githubPut(
       'data/offline.json',
       JSON.stringify(bundle),
       `data: 云端刷新开奖快照 ${bundle.latestIssue}`,
+      current => guardSnapshot(current, bundle),
     );
     result.pushed = true;
     result.commit = pushed.data?.commit?.sha?.slice(0, 7) || null;
     result.message = '已推送到 GitHub';
 
-    await savePredictions(workspace, predRemote, result);
     // 先开奖结果、再下期预测；通知台账推送成功才落账，失败会在后续窗口自动补发
     await deliverNotifications(workspace, bundle, result, { force: false });
     await saveSnapshotMeta(bundle, result);
@@ -748,12 +766,14 @@ exports.main = async (event = {}) => {
     return result;
   } catch (error) {
     log('失败：', error.message);
-    const shouldAlert = await writeFailureRecord(error);
+    const shouldAlert = !event.dryRun && await writeFailureRecord(error);
     if (shouldAlert) await sendFailureAlert(error);
     return {
       code: -1,
       message: error.message,
       elapsedMs: Date.now() - startedAt,
     };
+  } finally {
+    if (work) await cleanup(work);
   }
 };

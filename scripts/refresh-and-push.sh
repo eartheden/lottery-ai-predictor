@@ -44,7 +44,7 @@ fi
 
 if [ "$SKIP_FETCH" = "0" ]; then
   echo "== 抓取最新开奖"
-  node scripts/build-static.mjs
+  REQUIRE_LIVE=1 node scripts/build-static.mjs
 fi
 
 PUSH_STATUS="none"

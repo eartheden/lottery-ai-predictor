@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { Worker } from 'node:worker_threads';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -9,7 +10,7 @@ import {
   generatePredictionBatch,
   needsAutoBatch,
 } from './scripts/predict-engine.mjs';
-import { buildGodPrediction } from './scripts/god-engine.mjs';
+import integrity from './scripts/integrity.cjs';
 import { buildMathPrediction } from './scripts/math-engine.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -135,6 +136,11 @@ function normalizeDraw(raw, { summary = false } = {}) {
     .split(/\s+/)
     .filter(Boolean);
 
+  if (tokens.length !== 7) throw new Error('开奖号码必须有 7 个');
+  integrity.assertBalls(tokens.slice(0, 5), 5, 35);
+  integrity.assertBalls(tokens.slice(5), 2, 12);
+  if (!/^\d{5,7}$/.test(String(raw?.lotteryDrawNum))) throw new Error('开奖期号异常');
+
   const prizeLevels = (raw?.prizeLevelList || [])
     .map((prize) => ({
       name: prize.prizeLevel || '—',
@@ -213,6 +219,14 @@ async function getLatest(force = false) {
   if (!raw || !raw.lotteryDrawNum) throw new Error('暂无大乐透开奖数据');
 
   const draw = normalizeDraw(raw);
+  const previous = getMemory('page:50:1')?.list?.[0]?.lotteryDrawNum;
+  if (previous && String(previous) !== draw.issue) {
+    for (const k of memoryCache.keys()) if (/^(page|analysis):/.test(k)) memoryCache.delete(k);
+  }
+  const disk = await readDiskCache();
+  const offline = await readOfflineBundle();
+  const priorIssue = Math.max(Number(disk?.game?.issue) || 0, Number(offline?.latestIssue) || 0);
+  if (Number(draw.issue) < priorIssue) throw new Error('拒绝开奖期号回退');
   draw.next = nextDraw();
   setMemory(key, draw, REFRESH_MS);
   return draw;
@@ -244,6 +258,7 @@ async function buildOverview(force = false) {
     diskCachePromise = Promise.resolve(data);
     return data;
   } catch (error) {
+    if (process.env.REQUIRE_LIVE === '1') throw error;
     const disk = await readDiskCache();
     if (disk?.game?.issue) {
       return {
@@ -288,21 +303,20 @@ async function getHistoryPage(page, pageSize) {
     // 逻辑页覆盖全局下标 [start, end)，按 50 条一页向上游取数后再按全局下标切片。
     // 不能用 Math.floor(list.length / 50) 推下一页：上游最后一页不足 50 条时会错位。
     const start = (page - 1) * pageSize;
-    const end = start + pageSize;
+    const offset = start % UPSTREAM_PAGE_SIZE;
     const firstUpstreamPage = Math.floor(start / UPSTREAM_PAGE_SIZE) + 1;
     let first = null;
     let total = 0;
     const collected = [];
-    for (let upstreamPage = firstUpstreamPage; collected.length < end; upstreamPage += 1) {
-      const chunkPage = await fetchPage(upstreamPage, UPSTREAM_PAGE_SIZE);
+    for (let upstreamPage = firstUpstreamPage; collected.length < offset + pageSize; upstreamPage += 1) {
+      const chunkPage = await getHistoryPage(upstreamPage, UPSTREAM_PAGE_SIZE);
       if (!first) first = chunkPage;
       if (!total) total = toNumber(chunkPage.total) || 0;
       const chunk = chunkPage.list || [];
       if (!chunk.length) break;
       collected.push(...chunk);
-      if (total && collected.length >= total) break;
+      if (total && upstreamPage * UPSTREAM_PAGE_SIZE >= total) break;
     }
-    const offset = start - (firstUpstreamPage - 1) * UPSTREAM_PAGE_SIZE;
     value = {
       ...(first || {}),
       list: collected.slice(offset, offset + pageSize),
@@ -335,6 +349,7 @@ async function getHistory(page, pageSize) {
       draws: (value.list || []).map((raw) => normalizeDraw(raw, { summary: true })),
     };
   } catch (error) {
+    if (process.env.REQUIRE_LIVE === '1') throw error;
     const bundle = await readOfflineBundle();
     const draws = Array.isArray(bundle?.draws) ? bundle.draws : [];
     if (!draws.length) throw error;
@@ -514,6 +529,10 @@ async function getAnalysis(limit, force = false) {
   if (force) {
     memoryCache.delete(key);
     memoryCache.delete(`page:${limit}:1`);
+    if (limit > 50) {
+      memoryCache.delete('page:50:1');
+      memoryCache.delete('page:50:2');
+    }
   }
   const cached = getMemory(key);
   if (cached) return cached;
@@ -522,6 +541,7 @@ async function getAnalysis(limit, force = false) {
     const value = await getHistoryPage(1, limit);
     result = buildAnalysis(value, limit);
   } catch (error) {
+    if (process.env.REQUIRE_LIVE === '1') throw error;
     const bundle = await readOfflineBundle();
     const analyses = bundle?.analysis || {};
     const keys = Object.keys(analyses).map(Number).filter(Number.isFinite).sort((a,b)=>a-b);
@@ -546,10 +566,10 @@ async function loadPredictions() {
   try {
     const text = await fs.readFile(PRED_FILE, 'utf8');
     const parsed = JSON.parse(text);
-    predStore = {
-      batches: Array.isArray(parsed?.batches) ? parsed.batches : [],
-    };
-  } catch {
+    if (!Array.isArray(parsed?.batches)) throw new Error('预测存档格式异常');
+    predStore = { batches: parsed.batches };
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
     predStore = { batches: [] };
   }
   return predStore;
@@ -562,35 +582,18 @@ function savePredictions() {
     null,
     2,
   );
-  predWriteChain = predWriteChain
+  predWriteChain = predWriteChain.catch(() => {})
     .then(async () => {
       await fs.mkdir(DATA_DIR, { recursive: true }).catch(() => {});
-      await fs.writeFile(PRED_FILE, payload, 'utf8');
-    })
-    .catch((error) => {
-      console.error('[predictions] 写入失败:', error.message);
+      const temp = PRED_FILE + '.' + process.pid + '.tmp';
+      await fs.writeFile(temp, payload, 'utf8');
+      await fs.rename(temp, PRED_FILE);
     });
   return predWriteChain;
 }
 
 // 由最新一期期号推导下一期期号（跨年时回到 YY001）
-function computeNextIssue(latestIssue, nextDrawAt) {
-  const n = Number.parseInt(latestIssue, 10);
-  if (!Number.isFinite(n)) return null;
-  const issueYear = Math.floor(n / 1000);
-  let drawYear = issueYear;
-  if (nextDrawAt) {
-    const at = new Date(nextDrawAt);
-    if (!Number.isNaN(at.getTime())) {
-      const full = Number(
-        new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', year: 'numeric' }).format(at),
-      );
-      if (Number.isFinite(full)) drawYear = full % 100;
-    }
-  }
-  if (drawYear !== issueYear) return `${String(drawYear).padStart(2, '0')}001`;
-  return String(n + 1);
-}
+const computeNextIssue = integrity.nextIssueFor;
 
 function normalizeBallList(raw, length, min, max) {
   if (!Array.isArray(raw) || raw.length !== length) return null;
@@ -601,6 +604,7 @@ function normalizeBallList(raw, length, min, max) {
 }
 
 function settleBatch(batch, draw) {
+  integrity.drawKey(draw);
   const actualFront = draw.groups[0].balls.map(Number);
   const actualBack = draw.groups[1].balls.map(Number);
   const prizeByName = new Map((draw.prizeLevels || []).map((prize) => [prize.name, prize]));
@@ -694,25 +698,16 @@ async function getPredictionState() {
   const nextIssue = latest ? computeNextIssue(latest.issue, latest.next?.drawAt) : null;
   const analysis = buildWinAnalysis(store.batches);
 
-  // 神之预测独立于自动批次：页面随时可看，规律由当前历史现算，不写库、不改已有批次
-  let godPrediction = null;
+  // 复用构建期已经取回的分页，避免再次串行请求 12 页。
   let godDraws = [];
-  try {
-    // 规律挖掘要 600 期样本 + 240 期留出回测，比自动批次用的 100 期更长
+  if (latest) {
     const history = await getHistory(1, 600);
-    godDraws = Array.isArray(history?.draws) ? history.draws : [];
-    if (latest && String(godDraws[0]?.issue) !== String(latest.issue)) godDraws = [];
-    if (godDraws.length >= 40) {
-      godPrediction = buildGodPrediction(godDraws, {
-        targetIssue: nextIssue,
-        targetDrawAt: latest?.next?.drawAt || null,
-      });
+    godDraws = history.draws;
+    if (String(godDraws[0]?.issue) !== String(latest.issue) ||
+        integrity.drawKey(godDraws[0]) !== integrity.drawKey(latest)) {
+      throw new Error('预测历史与最新开奖不匹配');
     }
-  } catch (error) {
-    console.error('[god] 规律分析失败:', error.message);
   }
-
-  // 数学模型集成：与神之预测共用同一份 600 期历史，独立输出模型回测与推测号码
   let mathPrediction = null;
   try {
     if (godDraws.length >= 40) {
@@ -759,6 +754,10 @@ async function getPredictionState() {
     (batch) => batch.status === 'pending' && String(batch.targetIssue) === String(nextIssue),
   );
 
+  const archivedMath = active?.results.find(pick => pick.method === 'math');
+  if (mathPrediction && archivedMath) {
+    mathPrediction.numbers = [{ ...mathPrediction.numbers[0], front: archivedMath.front, back: archivedMath.back }];
+  }
   return {
     success: true,
     asOf: new Date().toISOString(),
@@ -768,7 +767,6 @@ async function getPredictionState() {
     activeBatch: active || null,
     batches: store.batches,
     analysis,
-    godPrediction,
     mathPrediction,
     autoError,
   };
@@ -810,7 +808,7 @@ async function createPredictionBatch(body) {
     });
   }
 
-  let batchId = `${targetIssue}-${Date.now()}`;
+  let batchId = body.auto === true ? targetIssue + '-auto-' + body.seed : targetIssue + '-' + Date.now();
   while (store.batches.some((item) => item.id === batchId)) {
     batchId = `${targetIssue}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   }
@@ -969,6 +967,26 @@ async function serveStatic(req, res, pathname) {
   }
 }
 
+// 本地版只在查看预测页时启动一次后台计算，不阻塞开奖和健康检查。
+let simulationJob;
+async function getSimulation() {
+  const { draws } = await getHistory(1, 600);
+  const key = draws.map(d => d.issue + ':' + d.resultText).join('|');
+  if (simulationJob?.key === key) return simulationJob.promise;
+  const promise = new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./scripts/rolling.mjs', import.meta.url), { workerData: { rolling: draws } });
+    worker.once('message', resolve);
+    worker.once('error', reject);
+    worker.once('exit', code => { if (code) reject(new Error('回测任务中止')); });
+  });
+  simulationJob = { key, promise };
+  try { return await promise; }
+  catch (error) {
+    if (simulationJob?.promise === promise) simulationJob = null;
+    throw error;
+  }
+}
+
 async function route(req, res) {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const { pathname } = url;
@@ -987,7 +1005,7 @@ async function route(req, res) {
       const isLocal = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote);
       if (!isLocal) return json(res, 403, { success: false, error: '预测写入仅允许本机访问' });
       const body = await readJsonBody(req);
-      const batch = await createPredictionBatch(body);
+      const batch = await createPredictionBatch({ ...body, auto: false });
       notifyPredictionBatch(batch);
       const state = await getPredictionState();
       return json(res, 200, { ...state, created: batch });
@@ -1001,6 +1019,8 @@ async function route(req, res) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     return json(res, 405, { success: false, error: '仅支持 GET 请求' });
   }
+
+  if (pathname === '/simulation.json') return json(res, 200, await getSimulation());
 
   if (pathname === '/api/health') {
     return json(res, 200, {

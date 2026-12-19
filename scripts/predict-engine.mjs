@@ -5,7 +5,7 @@
  * 输入：已结算的历史预测批次 + 近期开奖记录
  * 输出：各策略的中奖分析、动态权重、下一期自动生成的 5 组号码
  *
- * 设计要点（v3.5）：
+ * 设计要点（v3.6）：
  * 1. 每种策略固定 1 组，5 种策略正好 5 组：1 组历史精算 + 4 组最早版本经典算法；
  *    - 历史精算（math）：五种数学模型融合 + log-loss 温度校准（见 math-engine.mjs）；
  *    - 宇宙通识常量（cosmos）：11 个数学/物理常量小数位映射 + 斐波那契与素数加权；
@@ -19,7 +19,9 @@
 import { analyzeMath, mathPickForIssue } from './math-engine.mjs';
 import { DLT, hitSignificance } from './metrics.mjs';
 
-export const SEED_VERSION = 'v3.5';
+export const SEED_VERSION = 'v3.6';
+// 经典四组的算法及随机序列保持不变。
+const CLASSIC_SEED = 'v3.5';
 
 export const METHODS = [
   { key: 'math', label: '历史精算', short: '精算', color: 'indigo' },
@@ -188,10 +190,10 @@ export function buildWinAnalysis(batches, options = {}) {
     const winRate = item.picks ? item.wins / item.picks : 0;
     const frontSig = hitSignificance(item.frontHits, item.picks, DLT.front);
     const backSig = hitSignificance(item.backHits, item.picks, DLT.back);
-    // 5 个策略同时检验 → Bonferroni 校正阈值 0.05/5
+    // 5 个策略 × 2 个区域
     const significant =
       item.picks >= 20 &&
-      (frontSig.pValue < 0.05 / METHODS.length || backSig.pValue < 0.05 / METHODS.length);
+      (frontSig.pValue < 0.05 / (2 * METHODS.length) || backSig.pValue < 0.05 / (2 * METHODS.length));
     const frontSmooth = smoothRate(item.decayedFront, item.decayedPicks * 5, safeBase.frontRate);
     const backSmooth = smoothRate(item.decayedBack, item.decayedPicks * 2, safeBase.backRate);
     const winSmooth = smoothRate(item.decayedWins, item.decayedPicks, safeBase.winRate);
@@ -464,7 +466,7 @@ function combineDims(dims, weights, random) {
 
 function pickCosmos(targetIssue, random) {
   const issueBase = Number(targetIssue) || 0;
-  const salt = (hashString(`${SEED_VERSION}|${targetIssue}|cosmos`) % 7919) + 1;
+  const salt = (hashString(`${CLASSIC_SEED}|${targetIssue}|cosmos`) % 7919) + 1;
   const offsetBase = (issueBase * 11 + salt * 7) % 200;
   let front = [];
   let back = [];
@@ -509,7 +511,7 @@ function pickChaos(draws, targetIssue, random) {
 
 function pickAi(draws, targetIssue, random) {
   const issueBase = Number(targetIssue) || 0;
-  const salt = (hashString(`${SEED_VERSION}|${targetIssue}|ai`) % 9973) + 1;
+  const salt = (hashString(`${CLASSIC_SEED}|${targetIssue}|ai`) % 9973) + 1;
   const { dimsFront, dimsBack } = buildAiDimensions(draws, issueBase, salt);
   const weightsFront = {
     '近10期热度': 0.24,
@@ -660,7 +662,7 @@ export function generatePredictionBatch({ draws, analysis, baseIssue, targetIssu
   const results = [];
   const seen = new Set();
   for (const { key } of METHODS) {
-    const random = mulberry32(hashString(`${SEED_VERSION}|${targetIssue}|${key}`));
+    const random = mulberry32(hashString(`${CLASSIC_SEED}|${targetIssue}|${key}`));
     let candidate;
     for (let index = 0; index < 100; index += 1) {
       const item = index < 90

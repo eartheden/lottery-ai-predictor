@@ -217,7 +217,7 @@ async function sendMail(accessToken, aliasId, { subject, html, to }) {
   const headers = { Authorization: `Bearer ${accessToken}` };
 
   const first = await httpsJson(API_HOST, pathname, { method: 'POST', headers, body: payload });
-  if (first.status === 200) return { queued: true, confirmation: false };
+  if (first.status === 200) return { queued: first.data?.queued !== false, confirmation: false };
   if (first.status !== 428) {
     throw new Error(`发信失败：HTTP ${first.status} ${first.text.slice(0, 200)}`);
   }
@@ -243,6 +243,7 @@ async function sendMail(accessToken, aliasId, { subject, html, to }) {
 async function sendSafe(access, aliasId, message) {
   try {
     const r = await sendMail(access, aliasId, message);
+    if (!r.queued) throw new Error('邮件服务未确认入队');
     log('已发出：', message.subject, r);
     return { sent: true, ...r };
   } catch (error) {

@@ -5,49 +5,24 @@
  * 用法：node scripts/backtest.mjs [回测期数，默认 120]
  *
  * 指标（相对均匀随机解析基线，而非只报原始命中数）：
- *   - 前区命中数 ~ Hypergeom(N=35, K=5, n=5)，均值 5/35 = 0.7143
- *   - 后区命中数 ~ Hypergeom(N=12, K=2, n=2)，均值 2/12 = 0.3333
+ *   - 前区命中数 ~ Hypergeom(N=35, K=5, n=5)，均值 25/35 = 0.7143
+ *   - 后区命中数 ~ Hypergeom(N=12, K=2, n=2)，均值 4/12 = 0.3333
  *   - lift = 实际命中 / 理论均值；z = (实际均值 - 理论均值) / sqrt(单注方差 / 注数)
  *   - p 值为双侧正态近似，并对「5 策略 × 前后区 = 10 次检验」做 Bonferroni 校正（α=0.005）
  *
  * 彩票开奖是独立随机事件：回测长期应落在基线附近，出现 |z| 很大只说明样本波动，不代表可预测。
  */
 import { readFile } from 'node:fs/promises';
-import { generatePredictionBatch } from './predict-engine.mjs';
-import { DLT, hitSignificance, tierOf } from './metrics.mjs';
+import { simulate } from './rolling.mjs';
+import { DLT, hitSignificance } from './metrics.mjs';
 
 const { draws } = JSON.parse(await readFile(new URL('../data/offline.json', import.meta.url)));
 const rounds = Number(process.argv[2] ?? 120);
-if (!Number.isInteger(rounds) || rounds < 1 || rounds > draws.length - 200) {
-  throw new Error('请输入有效期数，至少预留 200 期训练数据');
-}
-
-const rows = new Map();
 const startedAt = Date.now();
-for (let i = rounds - 1; i >= 0; i -= 1) {
-  const target = draws[i];
-  const history = draws.slice(i + 1, i + 601);
-  const { results } = generatePredictionBatch({
-    draws: history.slice(0, 100),
-    godDraws: history,
-    baseIssue: history[0].issue,
-    targetIssue: target.issue,
-  });
-  const [f, b] = target.groups.map((group) => group.balls.map(Number));
-  for (const pick of results) {
-    const row = rows.get(pick.method) ?? { picks: 0, frontHits: 0, backHits: 0, wins: 0 };
-    const frontHits = pick.front.filter((n) => f.includes(n)).length;
-    const backHits = pick.back.filter((n) => b.includes(n)).length;
-    row.frontHits += frontHits;
-    row.backHits += backHits;
-    row.picks += 1;
-    if (tierOf(frontHits, backHits)) row.wins += 1;
-    rows.set(pick.method, row);
-  }
-}
+const report = simulate(draws, rounds);
+const rows = report.strategies.map(row => [row.method, row]);
 
-const TESTS = 5 * 2; // 5 策略 × 前/后区
-const ALPHA = 0.05 / TESTS;
+const ALPHA = report.alpha;
 const table = {};
 let totals = { picks: 0, frontHits: 0, backHits: 0, wins: 0 };
 for (const [method, row] of rows) {
@@ -64,7 +39,7 @@ for (const [method, row] of rows) {
     后区z: Number(back.z.toFixed(2)),
     后区p: Number(back.pValue.toFixed(4)),
     中奖: row.wins,
-    显著性: front.pValue < ALPHA || back.pValue < ALPHA ? '显著(校正后)' : '与随机无差异',
+    显著性: front.pValue < ALPHA || back.pValue < ALPHA ? '显著(校正后)' : '未见显著差异',
   };
   totals = {
     picks: totals.picks + row.picks,
@@ -79,14 +54,10 @@ table['全部策略'] = {
   注数: totals.picks,
   前区均值: Number(frontAll.observed.toFixed(3)),
   前区lift: Number(frontAll.lift.toFixed(2)),
-  前区z: Number(frontAll.z.toFixed(2)),
-  前区p: Number(frontAll.pValue.toFixed(4)),
   后区均值: Number(backAll.observed.toFixed(3)),
   后区lift: Number(backAll.lift.toFixed(2)),
-  后区z: Number(backAll.z.toFixed(2)),
-  后区p: Number(backAll.pValue.toFixed(4)),
   中奖: totals.wins,
-  显著性: frontAll.pValue < ALPHA || backAll.pValue < ALPHA ? '显著(校正后)' : '与随机无差异',
+  显著性: '同期开奖仅汇总',
 };
 
 console.table(table);

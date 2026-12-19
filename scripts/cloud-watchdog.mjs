@@ -4,6 +4,7 @@
  * 需要独立于腾讯云定时器的检查来兜底。这里只读取仓库内最新的心跳文件。
  */
 import fs from 'node:fs';
+import integrity from './integrity.cjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,7 +33,15 @@ export function evaluateWatchdog({ lastRun, snapshot, now = new Date(), maxAgeHo
   if (!lastRun) reasons.push('缺少 cloud-last-run.json');
   if (!freshOk) reasons.push(`lastSuccessAt 不在 ${maxAgeHours} 小时有效期内（${lastSuccessAt || '无'}）`);
   if (overdue) reasons.push(`已过 nextDrawAt 1 小时但快照仍停留在 ${snapshot?.latestIssue || '未知'} 期`);
-  const ok = !!lastRun && freshOk && !overdue;
+  if (lastRun?.status !== 'ok') reasons.push('最近刷新未成功：' + (lastRun?.status || '未知'));
+  if (!Number.isFinite(nextDrawMs)) reasons.push('快照缺少有效的下期开奖时间');
+  if (!snapshot?.latestIssue || String(lastRun?.issue) !== String(snapshot.latestIssue)) reasons.push('心跳和快照期号不一致');
+  try {
+    integrity.assertSnapshot(snapshot);
+  } catch (error) {
+    reasons.push('快照校验失败：' + error.message);
+  }
+  const ok = reasons.length === 0;
   return {
     ok,
     freshOk,

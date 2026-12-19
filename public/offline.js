@@ -61,6 +61,12 @@
       if (!data.overview?.game || !data.analysis || !data.draws?.length ||
           !Number(data.latestIssue) || String(data.latestIssue) !== String(data.draws[0].issue) ||
           String(data.latestIssue) !== String(data.overview.game.issue)) throw new Error('快照期号异常');
+      var active = data.prediction?.activeBatch;
+      if (data.prediction?.autoError || !active || active.status !== 'pending' ||
+          String(active.baseIssue) !== String(data.latestIssue) || active.results?.length !== 5 ||
+          String(active.targetIssue) !== computeNextIssue(data.latestIssue, data.nextDrawAt)) {
+        throw new Error('快照缺少有效的下期预测');
+      }
       return data;
     }
     bundlePromise = (async function () {
@@ -280,7 +286,6 @@
       activeBatch: active,
       batches: store.batches,
       analysis: snapshot ? snapshot.analysis || null : null,
-      godPrediction: snapshot ? snapshot.godPrediction || null : null,
       mathPrediction: snapshot ? snapshot.mathPrediction || null : null,
       autoError: snapshot ? snapshot.autoError || null : null,
       storage: 'browser',
@@ -398,7 +403,8 @@
     return originalFetch(input, init).then(
       function (response) {
         // 后端存在：本地开发 / 自建服务器
-        if (response.ok || (response.status !== 404 && response.status !== 405 && response.status !== 501)) {
+        // 已确认存在 API 后，业务 404 和短暂网络错误都不改变运行模式。
+        if (staticMode === false || response.headers?.get('content-type')?.includes('application/json') || response.ok || (response.status !== 404 && response.status !== 405 && response.status !== 501)) {
           staticMode = staticMode === null ? false : staticMode;
           return response;
         }
@@ -407,6 +413,7 @@
       },
       function (error) {
         // 超时 / 主动取消不是「后端不存在」，不要因此把整个会话切到过期快照
+        if (staticMode === false) throw error;
         if (error && (error.name === 'AbortError' || (init && init.signal && init.signal.aborted))) throw error;
         staticMode = true;
         return runStatic();

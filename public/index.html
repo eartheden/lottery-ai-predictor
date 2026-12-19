@@ -287,16 +287,10 @@
         <div class="panel predict-analysis" id="simulation">
           <div class="explainer-head">
             <div><h3>240 期滚动模拟</h3></div>
-            <span>25053 至 26142 期 · 每版 1,200 组</span>
+            <span id="simulationRange" aria-live="polite">正在读取回测数据…</span>
           </div>
-          <div class="table-wrap">
-            <table class="history-table">
-              <thead><tr><th>版本</th><th>前区平均覆盖</th><th>后区平均覆盖</th><th>前区命中总数</th><th>后区命中总数</th></tr></thead>
-              <tbody><tr><td>旧版前五组</td><td>18.79</td><td>7.01</td><td>870</td><td>414</td></tr>
-              <tr><td>新版 V3.1</td><td>21.10</td><td>8.24</td><td>836</td><td>408</td></tr></tbody>
-            </table>
-          </div>
-          <p class="analysis-note">每轮仅使用目标期之前的开奖。覆盖按每期五组内的不同号码计，命中按组累计。新版覆盖更广，样本内命中数略低。开奖相互独立，模拟结果不能证明中奖概率提高。</p>
+          <div id="simulationTable" class="table-wrap"></div>
+          <p class="analysis-note">每期只用此前 200 期开奖。前后区分别比较每组平均命中数，随机基线为 0.714 和 0.333。五种策略共十次检验，双侧 p 小于 0.005 才标为显著。历史模拟不能证明未来中奖概率提高。</p>
         </div>
 
         <details class="model-details">

@@ -43,7 +43,7 @@ test('拒绝未来数据、重复期号和非法号码', () => {
 
 test('静态站合并历史存档、刷新时保留较新的快照', async () => {
   const local = structuredClone(bundle);
-  local.nextDrawAt = '2099-01-01T00:00:00Z';
+
   const context = { URL, Response, document: { baseURI: 'https://example.test/' },
     localStorage: { getItem: () => JSON.stringify({ batches: [bundle.prediction.batches[0]] }) },
     fetch: async url => String(url).includes('offline.json') ? Response.json(local) : new Response(null, {status:404}) };
@@ -74,4 +74,14 @@ test('统计基线：超几何均值/方差与 z 检验方向正确', () => {
   const uniform = logRatioProbs([0, 9, 1, 1], 3, 0);
   assert.ok(Math.abs(uniform[1] - 1 / 3) < 1e-12 && Math.abs(uniform[2] - 1 / 3) < 1e-12);
   assert.ok(Math.abs(normalTwoSidedP(0) - 1) < 1e-6);
+});
+
+test('本地查询不存在的期号后，仍使用实时后端', async () => {
+  const context = { URL, Response, document: { baseURI: 'http://localhost/' },
+    fetch: async url => url.includes('draw?') ? Response.json({success:false}, {status:404}) : Response.json({live:true}) };
+  context.window = context;
+  vm.runInNewContext(read('public/offline.js'), context);
+  assert.equal((await context.fetch('/api/draw?issue=99999')).status, 404);
+  assert.equal((await (await context.fetch('/api/overview')).json()).live, true);
+  assert.equal(context.__LOTTERY_STATIC__.enabled, false);
 });

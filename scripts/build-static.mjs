@@ -12,6 +12,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import net from 'node:net';
+import integrity from './integrity.cjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -82,6 +83,7 @@ async function getJson(pathname) {
   const response = await fetch(`${BASE}${pathname}`, { signal: AbortSignal.timeout(timeout) });
   if (!response.ok) throw new Error(`${pathname} -> HTTP ${response.status}`);
   const data = await response.json();
+  if (data?.stale) throw new Error('上游回退缓存，停止发布');
   if (data?.success === false) throw new Error(`${pathname} -> ${data?.error || '上游失败'}`);
   return data;
 }
@@ -143,6 +145,7 @@ async function collect() {
     throw new Error('历史分页与开奖期号不一致，保留原快照');
   }
 
+  lap('history');
   console.log('· 拉取走势分析');
   const analysis = {};
   // 各 limit 使用不同 pageSize 缓存键，互不命中；2 路并发即可显著缩短墙钟时间
@@ -159,16 +162,10 @@ async function collect() {
   }
   lap('analysis');
 
-  lap('history');
   // 预测不再由用户在页面上手点生成：开奖结算后由后端自动出下一期，
   // 这里把自动生成结果和中奖分析一起快照进离线数据，Pages 上直接展示。
   console.log('· 拉取自动预测与中奖分析');
-  let prediction = null;
-  try {
-    prediction = await getJson('/api/predictions');
-  } catch (error) {
-    console.warn('  自动预测快照失败:', error.message);
-  }
+  const prediction = await getJson('/api/predictions');
 
   lap('prediction');
   console.log('阶段耗时(ms)', JSON.stringify(timings));
@@ -207,8 +204,12 @@ async function main() {
   } else {
     bundle = await collectLive();
     if (bundle) {
+      integrity.assertSnapshot(bundle);
+      integrity.assertProgress(await readSnapshot(), bundle);
       await fs.mkdir(path.dirname(SNAPSHOT_FILE), { recursive: true });
-      await fs.writeFile(SNAPSHOT_FILE, JSON.stringify(bundle), 'utf8');
+      const temp = SNAPSHOT_FILE + '.' + process.pid + '.tmp';
+      await fs.writeFile(temp, JSON.stringify(bundle), 'utf8');
+      await fs.rename(temp, SNAPSHOT_FILE);
     } else {
       if (process.env.REQUIRE_LIVE === '1') {
         throw new Error('实时抓取失败（REQUIRE_LIVE=1，禁止退回旧快照）');
@@ -220,11 +221,18 @@ async function main() {
     }
   }
 
+  integrity.assertSnapshot(bundle);
   console.log('· 生成 docs/');
   await fs.rm(OUT_DIR, { recursive: true, force: true });
   await copyDir(PUBLIC_DIR, OUT_DIR);
   await fs.mkdir(path.join(OUT_DIR, 'data'), { recursive: true });
   await fs.writeFile(path.join(OUT_DIR, 'data', 'offline.json'), JSON.stringify(bundle), 'utf8');
+  // 只在网站发布时计算，云端抓取和邮件不等待滚动模拟。
+  if (useSnapshotOnly || process.env.REQUIRE_LIVE !== '1') {
+    const { simulate } = await import('./rolling.mjs');
+    const report = simulate(bundle.draws);
+    await fs.writeFile(path.join(OUT_DIR, 'simulation.json'), JSON.stringify(report));
+  }
   await fs.writeFile(path.join(OUT_DIR, '.nojekyll'), '', 'utf8');
 
   const kb = (JSON.stringify(bundle).length / 1024).toFixed(0);
