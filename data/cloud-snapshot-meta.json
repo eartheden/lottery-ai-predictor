@@ -1,0 +1,6 @@
+{
+  "latestIssue": "26145",
+  "nextDrawAt": "2026-12-21T13:25:00.000Z",
+  "drawSignature": "26145|{\"gameNo\":\"85\",\"gameKey\":\"dlt\",\"gameName\":\"超级大乐透\",\"glyph\":\"大\",\"accent\":\"#ff5a4d\",\"type\":\"数字型\",\"format\":\"dlt\",\"issue\":\"26145\",\"drawDate\":\"2026-12-19\",\"saleEnd\":\"2026-12-19 21:00:00\",\"resultText\":\"13 16 17 25 29 01 10\",\"groups\":[{\"key\":\"front\",\"label\":\"前区\",\"tone\":\"red\",\"balls\":[\"13\",\"16\",\"17\",\"25\",\"29\"]},{\"key\":\"back\",\"label\":\"后区\",\"tone\":\"blue\",\"balls\":[\"01\",\"10\"]}],\"sales\":311163662,\"pool\":842749376.28,\"prizeLevels\":[],\"rule\":\"前区 5 个号码（01-35）+ 后区 2 个号码（01-12）\"}",
+  "updatedAt": "2026-12-19T16:28:55.194Z"
+}

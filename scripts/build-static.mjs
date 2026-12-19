@@ -41,6 +41,27 @@ const ANALYSIS_LIMITS = [20, 30, 50, 100];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** 有限并发映射：保持结果顺序，失败立即抛出（避免 12 页历史串行等待） */
+async function mapLimit(items, limit, mapper) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  let failure = null;
+  async function worker() {
+    while (nextIndex < items.length && !failure) {
+      const current = nextIndex;
+      nextIndex += 1;
+      try {
+        results[current] = await mapper(items[current], current);
+      } catch (error) {
+        failure = error;
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+  if (failure) throw failure;
+  return results;
+}
+
 async function waitForServer(timeoutMs = 30_000, isChildDead = () => false) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -66,34 +87,64 @@ async function getJson(pathname) {
 }
 
 async function collect() {
+  const timings = {};
+  let mark = Date.now();
+  const lap = (name) => { timings[name] = Date.now() - mark; mark = Date.now(); };
   console.log('· 拉取最新一期 /api/overview');
   const overview = await getJson('/api/overview?force=1');
+  lap('overview');
+
   if (!overview?.game?.issue) throw new Error('overview 里没有期号，上游可能挂了');
 
   console.log('· 拉取历史开奖');
-  const draws = [];
-  for (let page = 1; page <= HISTORY_PAGES; page += 1) {
-    const data = await getJson(`/api/history?page=${page}&pageSize=${PAGE_SIZE}`);
-    const list = Array.isArray(data.draws) ? data.draws : [];
-    draws.push(...list);
-    console.log(`  page ${page}: ${list.length} 期`);
-    if (list.length < PAGE_SIZE) break;
+  // 先取第 1 页拿到总页数，其余页最多 4 路并发（上游接口支持独立分页请求）
+  const firstData = await getJson(`/api/history?page=1&pageSize=${PAGE_SIZE}`);
+  const firstList = Array.isArray(firstData.draws) ? firstData.draws : [];
+  const totalDraws = Number(firstData.total);
+  let pageCount = HISTORY_PAGES;
+  if (Number.isFinite(totalDraws) && totalDraws > 0) {
+    pageCount = Math.min(HISTORY_PAGES, Math.ceil(totalDraws / PAGE_SIZE));
   }
+  if (firstList.length < PAGE_SIZE) pageCount = 1;
+  const restPages = Array.from({ length: Math.max(0, pageCount - 1) }, (_, i) => i + 2);
+  const rest = await mapLimit(restPages, 4, async (page) => {
+    const data = await getJson(`/api/history?page=${page}&pageSize=${PAGE_SIZE}`);
+    return { page, list: Array.isArray(data.draws) ? data.draws : [] };
+  });
+  const pageLists = [firstList, ...rest.map((item) => item.list)];
+  const dropDup = (list) => {
+    const seen = new Set();
+    return list.filter((draw) => {
+      const issue = String(draw?.issue || '');
+      if (!issue || seen.has(issue)) return false;
+      seen.add(issue);
+      return true;
+    });
+  };
+  const draws = dropDup(pageLists.flat());
+  console.log(`  ${pageCount} 页并发拉取完成，共 ${draws.length} 期`);
   if (String(draws[0]?.issue) !== String(overview.game.issue) ||
-      draws.some((draw,i) => i && Number(draw.issue) >= Number(draws[i-1].issue))) {
+      draws.some((draw, i) => i && Number(draw.issue) >= Number(draws[i - 1].issue))) {
     throw new Error('历史分页与开奖期号不一致，保留原快照');
   }
 
   console.log('· 拉取走势分析');
   const analysis = {};
-  for (const limit of ANALYSIS_LIMITS) {
-    analysis[limit] = await getJson(`/api/analysis?limit=${limit}`);
-    if (String(analysis[limit]?.draws?.[0]?.issue) !== String(overview.game.issue)) {
+  // 各 limit 使用不同 pageSize 缓存键，互不命中；2 路并发即可显著缩短墙钟时间
+  const analysisEntries = await mapLimit(ANALYSIS_LIMITS, 2, async (limit) => {
+    const data = await getJson(`/api/analysis?limit=${limit}`);
+    if (String(data?.draws?.[0]?.issue) !== String(overview.game.issue)) {
       throw new Error('走势与开奖期号不一致');
     }
+    return [limit, data];
+  });
+  for (const [limit, data] of analysisEntries) {
+    analysis[limit] = data;
     console.log(`  limit=${limit} ok`);
   }
 
+  lap('history');
+  lap('analysis');
   // 预测不再由用户在页面上手点生成：开奖结算后由后端自动出下一期，
   // 这里把自动生成结果和中奖分析一起快照进离线数据，Pages 上直接展示。
   console.log('· 拉取自动预测与中奖分析');
@@ -104,6 +155,8 @@ async function collect() {
     console.warn('  自动预测快照失败:', error.message);
   }
 
+  lap('prediction');
+  console.log('阶段耗时(ms)', JSON.stringify(timings));
   return {
     generatedAt: new Date().toISOString(),
     latestIssue: String(overview.game.issue),

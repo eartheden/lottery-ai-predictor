@@ -10,6 +10,10 @@ permissions:
   contents: read
   issues: write
 
+concurrency:
+  group: cloud-refresh-watchdog
+  cancel-in-progress: false
+
 jobs:
   watchdog:
     runs-on: ubuntu-latest
@@ -33,8 +37,8 @@ jobs:
         run: |
           DATE=$(TZ=Asia/Shanghai date +%F)
           TITLE="⚠️ 云端开奖刷新异常 ${DATE}"
-          if gh issue list --state open --limit 100 --json title --jq '.[].title' | grep -Fq "$TITLE"; then
-            echo "已存在未关闭的异常 issue：$TITLE"
+          if gh issue list --state open --limit 100 --json title --jq '.[].title' | grep -Fq "⚠️ 云端开奖刷新异常"; then
+            echo "已有未关闭的云端刷新异常 issue，跳过重复创建"
             exit 0
           fi
           gh issue create \
@@ -46,4 +50,18 @@ jobs:
 2. CloudBase 云函数 dlt-refresh 是否可手动调用成功
 3. 腾讯云环境与触发器 dltDrawRefreshV2 / Backup1 / Backup2
 
-说明：此 issue 由 GitHub Actions 独立看门狗创建，用于覆盖腾讯云定时器或云函数整条链路都未执行的情况。"
+说明：此 issue 由 GitHub Actions 独立看门狗创建，用于覆盖腾讯云定时器或云函数整条链路都未执行的情况；后续检查恢复正常后会自动关闭。"
+
+      - name: Close stale watchdog issues after recovery
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ISSUES=$(gh issue list --state open --limit 100 --json number,title --jq '.[] | select(.title | startswith("⚠️ 云端开奖刷新异常")) | .number')
+          if [ -z "$ISSUES" ]; then
+            echo "没有未关闭的云端刷新异常 issue"
+            exit 0
+          fi
+          for NUMBER in $ISSUES; do
+            gh issue close "$NUMBER" --comment "云端刷新已恢复正常（data/cloud-last-run.json 的 lastSuccessAt 为当天），自动关闭。"
+          done

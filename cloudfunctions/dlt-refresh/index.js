@@ -41,15 +41,28 @@ function runBuild(workspace) {
     });
     let stdout = '';
     let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, 110_000);
     child.stdout.on('data', (chunk) => {
       stdout += chunk.toString();
     });
     child.stderr.on('data', (chunk) => {
       stderr += chunk.toString();
     });
-    child.once('error', reject);
+    child.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
     child.once('close', (code) => {
+      clearTimeout(timer);
       log(stdout.trim().split('\n').slice(-5).join(' | '));
+      if (timedOut) {
+        reject(new Error('构建超时（超过 110 秒），已终止子进程'));
+        return;
+      }
       if (code !== 0) {
         reject(new Error(`构建失败，退出码 ${code}：${stderr.slice(-800)}`));
         return;
@@ -68,10 +81,15 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function prepareAndBuild(maxAttempts = 2, previousSnapshot = null) {
   let lastError = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const attemptStarted = Date.now();
     try {
       const workspace = await prepareWorkspace();
+      const prepMs = Date.now() - attemptStarted;
       const predRemote = await loadPredictions(workspace);
+      const loadMs = Date.now() - attemptStarted - prepMs;
       await runBuild(workspace);
+      const buildMs = Date.now() - attemptStarted - prepMs - loadMs;
+      log(`阶段耗时 prep=${prepMs}ms loadPredictions=${loadMs}ms build=${buildMs}ms`);
       const built = JSON.parse(
         await fs.readFile(path.join(workspace, 'data', 'offline.json'), 'utf8'),
       );
@@ -79,7 +97,7 @@ async function prepareAndBuild(maxAttempts = 2, previousSnapshot = null) {
         throw new Error('生成的快照缺少期号或开奖列表');
       }
       // 已过下期开奖时间却仍只抓到旧期号：视为上游未更新，进入重试而不是静默“无新开奖”
-      if (previousSnapshot && drawSignature(previousSnapshot) === drawSignature(built)) {
+      if (previousSnapshot && snapshotSignature(previousSnapshot) === snapshotSignature(built)) {
         const dueAt = Date.parse(previousSnapshot.nextDrawAt || '') + 10 * 60 * 1000;
         if (Number.isFinite(dueAt) && Date.now() > dueAt) {
           throw new Error(
@@ -87,10 +105,11 @@ async function prepareAndBuild(maxAttempts = 2, previousSnapshot = null) {
           );
         }
       }
+      log(`构建成功（第 ${attempt}/${maxAttempts} 次，耗时 ${Date.now() - attemptStarted}ms）`);
       return { workspace, predRemote, bundle: built };
     } catch (error) {
       lastError = error;
-      log(`构建失败（第 ${attempt}/${maxAttempts} 次）：${error.message}`);
+      log(`构建失败（第 ${attempt}/${maxAttempts} 次，耗时 ${Date.now() - attemptStarted}ms）：${error.message}`);
       if (attempt < maxAttempts) await sleep(20_000);
     }
   }
@@ -205,12 +224,70 @@ function drawSignature(bundle) {
   return `${bundle?.latestIssue || ''}|${JSON.stringify(bundle?.draws?.[0] || null)}`;
 }
 
+function snapshotSignature(value) {
+  if (typeof value?.drawSignature === 'string' && value.drawSignature) return value.drawSignature;
+  return drawSignature(value);
+}
+
 /**
  * 云函数每次在全新的 /tmp workspace 构建，predictions.json 不会随代码打包。
  * 从 GitHub 拉取持久化的预测存档写进 workspace，让 server.mjs 能结算上一批号码；
  * 构建完再写回，形成闭环。否则每期都只有新生成的一批，历史战绩全丢，
  * 开奖邮件也读不到对应批次 → 战绩模块被静默跳过。
  */
+const SNAPSHOT_META_PATH = 'data/cloud-snapshot-meta.json';
+
+/**
+ * 轻量快照摘要：GitHub API 从 CloudBase 读 500KB 的 offline.json 很慢（实测 ~29s），
+ * 把判断“是否新开奖/是否已过期”所需字段单独存 1KB 小文件，避免每次全量下载。
+ * 若摘要缺失则回退读取 offline.json 自愈。
+ */
+async function loadPreviousSnapshot() {
+  try {
+    const metaRemote = await githubApi(`${SNAPSHOT_META_PATH}?ref=${BRANCH}`);
+    const metaText = decodeGithubFile(metaRemote);
+    if (metaText) {
+      const meta = JSON.parse(metaText);
+      if (meta?.latestIssue && meta?.drawSignature) {
+        log('已读取云端快照摘要（轻量）');
+        return { previous: meta, fromMeta: true };
+      }
+    }
+  } catch (error) {
+    log('读取快照摘要失败，回退完整快照：', error.message);
+  }
+  const startedAt = Date.now();
+  const current = await githubApi(`data/offline.json?ref=${BRANCH}`);
+  const previousText = decodeGithubFile(current);
+  let previous = null;
+  if (previousText) {
+    try {
+      previous = JSON.parse(previousText);
+    } catch {
+      previous = null;
+    }
+  }
+  log(`回退读取完整快照耗时 ${Date.now() - startedAt}ms`);
+  return { previous, fromMeta: false };
+}
+
+async function saveSnapshotMeta(bundle, result = {}) {
+  const meta = {
+    latestIssue: String(bundle.latestIssue || ''),
+    nextDrawAt: bundle.nextDrawAt || null,
+    drawSignature: drawSignature(bundle),
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    await githubPut(SNAPSHOT_META_PATH, JSON.stringify(meta, null, 2), `chore: 更新云端快照摘要 ${meta.latestIssue}`);
+    result.snapshotMetaSaved = true;
+  } catch (error) {
+    result.snapshotMetaSaved = false;
+    result.snapshotMetaError = error.message;
+    log('快照摘要写入失败（不影响本次推送，下次会自动补）：', error.message);
+  }
+}
+
 async function loadPredictions(workspace) {
   const remote = await githubApi('data/predictions.json');
   const file = path.join(workspace, 'data', 'predictions.json');
@@ -291,10 +368,20 @@ function buildMessages(workspace) {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '', stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, 30_000);
     child.stdout.on('data', (d) => { stdout += d.toString(); });
     child.stderr.on('data', (d) => { stderr += d.toString(); });
-    child.once('error', reject);
+    child.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
     child.once('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut) return reject(new Error('生成邮件超时（超过 30 秒）'));
       if (code !== 0) return reject(new Error(`生成邮件失败：${stderr.slice(-500)}`));
       try { resolve(JSON.parse(stdout)); } catch (e) { reject(new Error(`解析邮件失败：${e.message}`)); }
     });
@@ -551,16 +638,7 @@ exports.main = async (event = {}) => {
     }
 
     log('开始云端刷新');
-    const current = await githubApi(`data/offline.json?ref=${BRANCH}`);
-    const previousText = decodeGithubFile(current);
-    let previous = null;
-    if (previousText) {
-      try {
-        previous = JSON.parse(previousText);
-      } catch {
-        previous = null;
-      }
-    }
+    const { previous, fromMeta } = await loadPreviousSnapshot();
     const { workspace, predRemote, bundle } = await prepareAndBuild(2, previous);
 
     const result = {
@@ -580,7 +658,7 @@ exports.main = async (event = {}) => {
     }
 
     // 场景 A：快照与线上一致（重试窗口 / 重复触发 / 休市）
-    if (previous && drawSignature(previous) === drawSignature(bundle)) {
+    if (previous && snapshotSignature(previous) === snapshotSignature(bundle)) {
       log(`期号 ${bundle.latestIssue} 与线上一致，跳过快照提交`);
       result.message = '无新开奖';
       let wrote = false;
@@ -601,6 +679,12 @@ exports.main = async (event = {}) => {
       // 2) 通知台账补偿：上一窗口若推送成功但发信失败/崩溃，这里自动补发且不重复
       const notify = await deliverNotifications(workspace, bundle, result, { force: false });
       if (notify.attempted) wrote = true;
+
+      // 2.5) 若摘要缺失（首次部署/手动改过快照），顺手补建，下次不必再下载完整快照
+      if (!fromMeta && previous) {
+        await saveSnapshotMeta(bundle, result);
+        wrote = true;
+      }
 
       // 3) 每日一次成功心跳：让外部看门狗能判断“今天云端确实成功跑过”
       if (!wrote) {
@@ -636,6 +720,7 @@ exports.main = async (event = {}) => {
     await savePredictions(workspace, predRemote, result);
     // 先开奖结果、再下期预测；通知台账推送成功才落账，失败会在后续窗口自动补发
     await deliverNotifications(workspace, bundle, result, { force: false });
+    await saveSnapshotMeta(bundle, result);
     await writeRunRecordSafe(bundle, result);
 
     result.elapsedMs = Date.now() - startedAt;
