@@ -2,23 +2,144 @@
   "updatedAt": "2026-12-19T14:45:25.470Z",
   "batches": [
     {
-      "id": "26146-1797691525470",
+      "id": "26146-auto-1797701372525",
       "baseIssue": "26145",
       "targetIssue": "26146",
       "targetDrawAt": "2026-12-21T13:25:00.000Z",
-      "createdAt": "2026-12-19T14:45:25.470Z",
+      "createdAt": "2026-12-19T17:29:32.525Z",
       "status": "pending",
       "auto": true,
       "methods": [
-        "math",
-        "cosmos",
-        "chaos",
-        "ai",
-        "random"
+        "random",
+        "frequency",
+        "coverage",
+        "god",
+        "math"
       ],
-      "seed": "v3.3",
+      "seed": "v3.4",
       "analysisLimit": 100,
       "results": [
+        {
+          "front": [
+            6,
+            16,
+            23,
+            24,
+            28
+          ],
+          "back": [
+            5,
+            8
+          ],
+          "method": "random",
+          "reason": "全范围随机抽取，不限制号码形态",
+          "features": {
+            "sum": 97,
+            "span": 22,
+            "odd": 1,
+            "big": 3,
+            "zones": [
+              1,
+              0,
+              1,
+              3,
+              0
+            ],
+            "structure": "1奇4偶 · 3大2小",
+            "backSum": 13
+          }
+        },
+        {
+          "front": [
+            1,
+            4,
+            11,
+            26,
+            28
+          ],
+          "back": [
+            2,
+            9
+          ],
+          "method": "frequency",
+          "reason": "近 100 期频率 · 半衰期 10/25/50 期 EWMA 共识 + 贝叶斯均匀收缩",
+          "features": {
+            "sum": 70,
+            "span": 27,
+            "odd": 2,
+            "big": 2,
+            "zones": [
+              2,
+              1,
+              0,
+              2,
+              0
+            ],
+            "structure": "2奇3偶 · 2大3小",
+            "backSum": 11
+          }
+        },
+        {
+          "front": [
+            17,
+            18,
+            27,
+            29,
+            31
+          ],
+          "back": [
+            4,
+            7
+          ],
+          "method": "coverage",
+          "reason": "优先补充其余四组中未出现或使用较少的号码",
+          "features": {
+            "sum": 122,
+            "span": 14,
+            "odd": 4,
+            "big": 4,
+            "zones": [
+              0,
+              0,
+              2,
+              1,
+              2
+            ],
+            "structure": "4奇1偶 · 4大1小",
+            "backSum": 11
+          }
+        },
+        {
+          "front": [
+            8,
+            9,
+            10,
+            11,
+            15
+          ],
+          "back": [
+            3,
+            12
+          ],
+          "method": "god",
+          "reason": "暂无通过统计检验的形态规律，按热度/遗漏/转移/邻号势能采样",
+          "features": {
+            "sum": 53,
+            "span": 7,
+            "odd": 3,
+            "big": 0,
+            "zones": [
+              0,
+              4,
+              1,
+              0,
+              0
+            ],
+            "structure": "3奇2偶 · 0大5小",
+            "backSum": 15
+          },
+          "rules": []
+        },
         {
           "front": [
             5,
@@ -32,7 +153,7 @@
             6
           ],
           "method": "math",
-          "reason": "五模型融合精算 · 主导 Holt 双指数平滑",
+          "reason": "五模型融合推测 · 主导 Holt 双指数平滑",
           "features": {
             "sum": 53,
             "span": 20,
@@ -47,126 +168,6 @@
             ],
             "structure": "3奇2偶 · 1大4小",
             "backSum": 8
-          }
-        },
-        {
-          "front": [
-            3,
-            7,
-            12,
-            17,
-            20
-          ],
-          "back": [
-            8,
-            12
-          ],
-          "method": "cosmos",
-          "reason": "圆周率/自然常数/黄金分割等 11 个常量小数位映射，斐波那契与素数加权",
-          "features": {
-            "sum": 59,
-            "span": 17,
-            "odd": 3,
-            "big": 1,
-            "zones": [
-              2,
-              1,
-              2,
-              0,
-              0
-            ],
-            "structure": "3奇2偶 · 1大4小",
-            "backSum": 20
-          }
-        },
-        {
-          "front": [
-            15,
-            19,
-            24,
-            33,
-            34
-          ],
-          "back": [
-            2,
-            6
-          ],
-          "method": "chaos",
-          "reason": "Logistic 映射 x→rx(1−x) 轨迹落桶频率采样",
-          "features": {
-            "sum": 125,
-            "span": 19,
-            "odd": 3,
-            "big": 4,
-            "zones": [
-              0,
-              0,
-              2,
-              1,
-              2
-            ],
-            "structure": "3奇2偶 · 4大1小",
-            "backSum": 8
-          }
-        },
-        {
-          "front": [
-            2,
-            13,
-            14,
-            24,
-            27
-          ],
-          "back": [
-            6,
-            7
-          ],
-          "method": "ai",
-          "reason": "近10期热度 + 马尔可夫转移 + 邻号引力 + 混沌轨迹 + 宇宙常量加权融合",
-          "features": {
-            "sum": 80,
-            "span": 25,
-            "odd": 2,
-            "big": 2,
-            "zones": [
-              1,
-              2,
-              0,
-              2,
-              0
-            ],
-            "structure": "2奇3偶 · 2大3小",
-            "backSum": 13
-          }
-        },
-        {
-          "front": [
-            1,
-            12,
-            17,
-            24,
-            33
-          ],
-          "back": [
-            1,
-            3
-          ],
-          "method": "random",
-          "reason": "全范围均匀随机抽取，不限制号码形态",
-          "features": {
-            "sum": 87,
-            "span": 32,
-            "odd": 3,
-            "big": 2,
-            "zones": [
-              1,
-              1,
-              1,
-              1,
-              1
-            ],
-            "structure": "3奇2偶 · 2大3小",
-            "backSum": 4
           }
         }
       ],

@@ -11,14 +11,14 @@ const { draws } = bundle;
 const input = { draws: draws.slice(1, 101), godDraws: draws.slice(1),
   targetIssue: draws[0].issue, baseIssue: draws[1].issue };
 
-test('五组可复现、合法且互不重复：1 组历史精算 + 4 组趣味方法', () => {
+test('五组可复现、合法且互不重复：1 组历史精算 + 4 组经典策略', () => {
   const batch = generatePredictionBatch(input);
   const rows = batch.results;
   assert.equal(batch.seed, SEED_VERSION);
   assert.equal(needsAutoBatch([batch], input.targetIssue), false);
   assert.deepEqual(rows, generatePredictionBatch({ ...input, now: new Date(0) }).results);
   assert.equal(rows.length, 5);
-  assert.deepEqual(rows.map(r => r.method), ['math', 'cosmos', 'chaos', 'ai', 'random']);
+  assert.deepEqual([...rows.map(r => r.method)].sort(), ['coverage', 'frequency', 'god', 'math', 'random']);
   assert.equal(new Set(rows.map(r => r.front.join() + ':' + r.back.join())).size, 5);
   for (const { front, back } of rows) {
     for (const [balls, count, max] of [[front,5,35],[back,2,12]]) {
@@ -29,6 +29,8 @@ test('五组可复现、合法且互不重复：1 组历史精算 + 4 组趣味�
     assert.ok(front.every((n, i) => i === 0 || n > front[i - 1]));
     assert.ok(back.every((n, i) => i === 0 || n > back[i - 1]));
   }
+  const others = new Set(rows.filter(r => r.method !== 'coverage').flatMap(r => r.front));
+  assert.ok(rows.find(r => r.method === 'coverage').front.every(n => !others.has(n)));
   const rowsAgain = generatePredictionBatch({ ...input, targetIssue: draws[0].issue, baseIssue: draws[1].issue, draws: draws.slice(1, 101), godDraws: draws.slice(1) }).results;
   assert.deepEqual(rows, rowsAgain);
 });
