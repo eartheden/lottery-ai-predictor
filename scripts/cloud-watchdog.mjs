@@ -1,9 +1,11 @@
 /**
  * 外部看门狗（GitHub Actions 定时执行）：
  * 云端主函数已经自带多窗口重试，但若整条链路（触发器/云函数平台）都没执行，
- * 需要独立于腾讯云定时器的检查来兜底。这里只读取仓库内最新的心跳文件。
+ * 需要独立于腾讯云定时器的检查来兜底。同时核对仓库和 Pages 的发布结果。
  */
 import fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import integrity from './integrity.cjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +21,7 @@ export function beijingDay(value) {
  * 1) lastSuccessAt 必须在 maxAge 小时内（绝不回退 lastRunAt，否则失败记录会被误判成功）；
  * 2) 若已超过 nextDrawAt + grace 分钟，快照不能还是旧期号（否则说明漏抓）。
  */
-export function evaluateWatchdog({ lastRun, snapshot, now = new Date(), maxAgeHours = 12, graceMinutes = 60 }) {
+export function evaluateWatchdog({ lastRun, snapshot, archive, now = new Date(), maxAgeHours = 12, graceMinutes = 60 }) {
   const lastSuccessAt = lastRun?.lastSuccessAt || '';
   const lastSuccessMs = Date.parse(lastSuccessAt);
   const successAgeMs = Number.isFinite(lastSuccessMs) ? now.getTime() - lastSuccessMs : NaN;
@@ -38,6 +40,8 @@ export function evaluateWatchdog({ lastRun, snapshot, now = new Date(), maxAgeHo
   if (!snapshot?.latestIssue || String(lastRun?.issue) !== String(snapshot.latestIssue)) reasons.push('心跳和快照期号不一致');
   try {
     integrity.assertSnapshot(snapshot);
+    if (archive !== undefined) integrity.assertArchive(snapshot, archive);
+    if (lastRun?.draws != null && lastRun.draws !== snapshot.draws.length) reasons.push('心跳历史数量与快照不一致');
   } catch (error) {
     reasons.push('快照校验失败：' + error.message);
   }
@@ -53,6 +57,30 @@ export function evaluateWatchdog({ lastRun, snapshot, now = new Date(), maxAgeHo
   };
 }
 
+export async function verifyPages(base, snapshot) {
+  async function read(path) {
+    const url = new URL(path, base);
+    url.searchParams.set('check', String(Date.now()));
+    const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(15000) });
+    if (!response.ok) throw new Error(path + ' HTTP ' + response.status);
+    return path ? response.json() : response.text();
+  }
+  const [html, published, report] = await Promise.all(['', 'data/offline.json', 'simulation.json'].map(read));
+  if (!html.includes('id="simulationRange"')) throw new Error('Pages 首页内容异常');
+  if (!isDeepStrictEqual(published, snapshot)) throw new Error('Pages 线上快照与仓库不一致');
+  if (String(report.last) !== String(snapshot.latestIssue)) throw new Error('回测期号滞后');
+  const n = snapshot.draws.length;
+  if (n < integrity.SIMULATION_REQUIRED) {
+    if (report.available !== false || report.reason !== 'insufficient_history' ||
+        report.availableDraws !== n || report.required !== integrity.SIMULATION_REQUIRED ||
+        report.rounds !== 0 || report.strategies?.length !== 0) throw new Error('回测缺少正确的数据不足提示');
+  } else if (report.available !== true || report.rounds !== integrity.SIMULATION_ROUNDS ||
+      report.first !== snapshot.draws[report.rounds - 1].issue || report.strategies?.length !== 5 ||
+      report.strategies.some(row => row.picks !== report.rounds)) {
+    throw new Error('回测结果尚未正常发布');
+  }
+}
+
 function setCheckedOutput(value) {
   if (!process.env.GITHUB_OUTPUT) return;
   try {
@@ -62,7 +90,7 @@ function setCheckedOutput(value) {
   }
 }
 
-function main() {
+async function main() {
   const now = new Date();
   const beijingHour = Number(
     new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', hour: '2-digit', hour12: false }).format(now),
@@ -91,7 +119,31 @@ function main() {
     console.error(`[看门狗] 无法读取 data/offline.json：${error.message}`);
   }
 
-  const result = evaluateWatchdog({ lastRun, snapshot, now });
+  let archive = null;
+  try {
+    archive = JSON.parse(fs.readFileSync('data/predictions.json', 'utf8'));
+  } catch (error) {
+    console.error('[看门狗] 无法读取预测存档', error.message);
+  }
+  const result = evaluateWatchdog({ lastRun, snapshot, archive, now });
+  if (result.ok && process.env.PAGES_URL) {
+    // 给发布和 CDN 更新留出时间，单次网络抖动不触发告警。
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        await verifyPages(process.env.PAGES_URL, snapshot);
+        console.log('[看门狗] 线上首页、快照和回测检查通过');
+        break;
+      } catch (error) {
+        if (attempt === 3) {
+          result.ok = false;
+          result.reasons.push('线上发布检查失败：' + error.message);
+        } else {
+          console.warn('[看门狗] 等待 Pages 更新', error.message);
+          await delay(30000);
+        }
+      }
+    }
+  }
   console.log(
     JSON.stringify(
       {
@@ -122,4 +174,4 @@ function main() {
 }
 
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isDirectRun) main();
+if (isDirectRun) await main();

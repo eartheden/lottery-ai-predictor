@@ -10,6 +10,7 @@ import {
   generatePredictionBatch,
   needsAutoBatch,
 } from './scripts/predict-engine.mjs';
+import drawStats from './scripts/draw-stats.cjs';
 import integrity from './scripts/integrity.cjs';
 import { buildMathPrediction } from './scripts/math-engine.mjs';
 
@@ -24,26 +25,10 @@ const HOST = process.env.HOST || '127.0.0.1';
 const UPSTREAM = 'https://webapi.sporttery.cn/gateway/lottery/getHistoryPageListV1.qry';
 const SOURCE_NAME = '中国体彩网';
 const REFRESH_MS = 30_000;
-const MAX_BATCHES = 60;
+const { MAX_BATCHES } = integrity;
 const MAX_PICKS = 20;
 
-// 超级大乐透现行 7 个奖级（2026 年规则），与前端 DLT_TIERS 保持一致
-const DLT_TIERS = {
-  '5+2': '一等奖',
-  '5+1': '二等奖',
-  '5+0': '三等奖',
-  '4+2': '三等奖',
-  '4+1': '四等奖',
-  '4+0': '五等奖',
-  '3+2': '五等奖',
-  '3+1': '六等奖',
-  '2+2': '六等奖',
-  '3+0': '七等奖',
-  '2+1': '七等奖',
-  '1+2': '七等奖',
-  '0+2': '七等奖',
-};
-const TIER_ORDER = ['一等奖', '二等奖', '三等奖', '四等奖', '五等奖', '六等奖', '七等奖'];
+const { DLT_TIERS, TIER_ORDER, buildAnalysis } = drawStats;
 // 策略白名单由预测引擎统一维护；生日预测已下线，历史批次仍按原样存档回显
 
 const GAME = {
@@ -401,129 +386,6 @@ async function findIssue(issue) {
   return found;
 }
 
-function buildAnalysis(value, limit) {
-  const draws = (value.list || []).map((raw) => normalizeDraw(raw, { summary: true }));
-  const frontFreqMap = new Map();
-  const backFreqMap = new Map();
-  for (let n = 1; n <= 35; n += 1) frontFreqMap.set(n, 0);
-  for (let n = 1; n <= 12; n += 1) backFreqMap.set(n, 0);
-
-  const frontOmissionMap = new Map();
-  const backOmissionMap = new Map();
-  for (let n = 1; n <= 35; n += 1) frontOmissionMap.set(n, 0);
-  for (let n = 1; n <= 12; n += 1) backOmissionMap.set(n, 0);
-
-  const frontSeen = new Set();
-  const backSeen = new Set();
-  const sums = [];
-  const oddMap = new Map();
-  const bigMap = new Map();
-  const zoneCounts = [0, 0, 0, 0, 0];
-
-  for (const draw of draws) {
-    const front = draw.groups[0].balls.map(Number);
-    const back = draw.groups[1].balls.map(Number);
-    const frontSet = new Set(front);
-    const backSet = new Set(back);
-
-    for (const n of front) frontFreqMap.set(n, (frontFreqMap.get(n) || 0) + 1);
-    for (const n of back) backFreqMap.set(n, (backFreqMap.get(n) || 0) + 1);
-
-    for (let n = 1; n <= 35; n += 1) {
-      if (frontSeen.has(n)) continue;
-      if (frontSet.has(n)) frontSeen.add(n);
-      else frontOmissionMap.set(n, frontOmissionMap.get(n) + 1);
-    }
-    for (let n = 1; n <= 12; n += 1) {
-      if (backSeen.has(n)) continue;
-      if (backSet.has(n)) backSeen.add(n);
-      else backOmissionMap.set(n, backOmissionMap.get(n) + 1);
-    }
-
-    const sum = front.reduce((total, n) => total + n, 0);
-    const span = Math.max(...front) - Math.min(...front);
-    sums.push({ issue: draw.issue, date: draw.drawDate, sum, span });
-
-    const odd = front.filter((n) => n % 2 === 1).length;
-    const big = front.filter((n) => n >= 18).length;
-    oddMap.set(odd, (oddMap.get(odd) || 0) + 1);
-    bigMap.set(big, (bigMap.get(big) || 0) + 1);
-
-    for (const n of front) {
-      if (n <= 7) zoneCounts[0] += 1;
-      else if (n <= 14) zoneCounts[1] += 1;
-      else if (n <= 21) zoneCounts[2] += 1;
-      else if (n <= 28) zoneCounts[3] += 1;
-      else zoneCounts[4] += 1;
-    }
-  }
-
-  const frontFreq = [...frontFreqMap.entries()]
-    .map(([value, count]) => ({ value, count, omission: frontOmissionMap.get(value) }))
-    .sort((a, b) => a.value - b.value);
-  const backFreq = [...backFreqMap.entries()]
-    .map(([value, count]) => ({ value, count, omission: backOmissionMap.get(value) }))
-    .sort((a, b) => a.value - b.value);
-
-  const hotFront = [...frontFreq].sort((a, b) => b.count - a.count || a.value - b.value).slice(0, 5);
-  const hotBack = [...backFreq].sort((a, b) => b.count - a.count || a.value - b.value).slice(0, 5);
-  const coldFront = [...frontFreq]
-    .sort((a, b) => a.count - b.count || b.omission - a.omission || a.value - b.value)
-    .slice(0, 5);
-  const coldBack = [...backFreq]
-    .sort((a, b) => a.count - b.count || b.omission - a.omission || a.value - b.value)
-    .slice(0, 5);
-
-  const oddEven = Array.from({ length: 6 }, (_, odd) => ({
-    label: `${odd}奇${5 - odd}偶`,
-    odd,
-    count: oddMap.get(odd) || 0,
-  }));
-  const bigSmall = Array.from({ length: 6 }, (_, big) => ({
-    label: `${big}大${5 - big}小`,
-    big,
-    count: bigMap.get(big) || 0,
-  }));
-  const zones = [
-    { label: '一区 01-07', count: zoneCounts[0] },
-    { label: '二区 08-14', count: zoneCounts[1] },
-    { label: '三区 15-21', count: zoneCounts[2] },
-    { label: '四区 22-28', count: zoneCounts[3] },
-    { label: '五区 29-35', count: zoneCounts[4] },
-  ];
-
-  const average = (values) =>
-    values.length ? Math.round((values.reduce((total, n) => total + n, 0) / values.length) * 10) / 10 : 0;
-
-  const chronological = [...sums].reverse();
-
-  return {
-    success: true,
-    game: GAME,
-    limit,
-    draws,
-    stats: {
-      total: draws.length,
-      frontFreq,
-      backFreq,
-      frontOmission: frontFreq.map(({ value, omission }) => ({ value, omission })),
-      backOmission: backFreq.map(({ value, omission }) => ({ value, omission })),
-      hotFront,
-      hotBack,
-      coldFront,
-      coldBack,
-      sums: chronological,
-      spans: chronological.map(({ issue, date, span }) => ({ issue, date, span })),
-      oddEven,
-      bigSmall,
-      zones,
-      averageSum: average(sums.map((item) => item.sum)),
-      averageSpan: average(sums.map((item) => item.span)),
-      latestIssue: draws[0]?.issue || '',
-    },
-  };
-}
-
 async function getAnalysis(limit, force = false) {
   const key = `analysis:${limit}`;
   if (force) {
@@ -539,7 +401,7 @@ async function getAnalysis(limit, force = false) {
   let result;
   try {
     const value = await getHistoryPage(1, limit);
-    result = buildAnalysis(value, limit);
+    result = buildAnalysis((value.list || []).map(raw => normalizeDraw(raw, { summary: true })), limit, GAME);
   } catch (error) {
     if (process.env.REQUIRE_LIVE === '1') throw error;
     const bundle = await readOfflineBundle();
@@ -559,7 +421,14 @@ async function getAnalysis(limit, force = false) {
    ============================================================ */
 
 let predStore = null;
-let predWriteChain = Promise.resolve();
+let predictionQueue = Promise.resolve();
+
+// 校验、结算、建批和原子替换属于一次操作，并发请求排队读取已提交状态。
+function withPredictionLock(task) {
+  const result = predictionQueue.then(task);
+  predictionQueue = result.catch(() => {});
+  return result;
+}
 
 async function loadPredictions() {
   if (predStore) return predStore;
@@ -575,21 +444,13 @@ async function loadPredictions() {
   return predStore;
 }
 
-function savePredictions() {
-  if (!predStore) return Promise.resolve();
-  const payload = JSON.stringify(
-    { updatedAt: new Date().toISOString(), batches: predStore.batches },
-    null,
-    2,
-  );
-  predWriteChain = predWriteChain.catch(() => {})
-    .then(async () => {
-      await fs.mkdir(DATA_DIR, { recursive: true }).catch(() => {});
-      const temp = PRED_FILE + '.' + process.pid + '.tmp';
-      await fs.writeFile(temp, payload, 'utf8');
-      await fs.rename(temp, PRED_FILE);
-    });
-  return predWriteChain;
+async function savePredictions(store) {
+  const payload = JSON.stringify({ updatedAt: new Date().toISOString(), batches: store.batches }, null, 2);
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  const temp = PRED_FILE + '.' + process.pid + '.tmp';
+  await fs.writeFile(temp, payload, 'utf8');
+  await fs.rename(temp, PRED_FILE);
+  predStore = store;
 }
 
 // 由最新一期期号推导下一期期号（跨年时回到 YY001）
@@ -646,68 +507,57 @@ function settleBatch(batch, draw) {
   return true;
 }
 
-async function settlePendingBatches() {
-  const store = await loadPredictions();
-  const pending = store.batches.filter((batch) => batch.status === 'pending');
-  if (!pending.length) return false;
-
-  let latest = null;
-  try {
-    latest = await getLatest();
-  } catch {
-    return false;
-  }
-
+async function settlePendingBatches(store, latest, history) {
   let changed = false;
-  for (const batch of pending) {
-    // 最新一期仍是生成时的期号 → 还没开奖
-    if (String(latest.issue) === String(batch.baseIssue)) continue;
-
-    let draw = null;
-    if (String(latest.issue) === String(batch.targetIssue)) {
-      draw = latest;
-    } else {
-      try {
-        const raw = await findIssue(batch.targetIssue);
-        if (raw) draw = normalizeDraw(raw);
-      } catch {
-        draw = null;
-      }
+  for (const batch of store.batches) {
+    if (batch.status !== 'pending' || Number(batch.targetIssue) > Number(latest.issue)) continue;
+    const prior = history.find(d => String(d.issue) === String(batch.targetIssue));
+    const raw = String(batch.targetIssue) === String(latest.issue) ? null : await findIssue(batch.targetIssue);
+    const draw = raw ? normalizeDraw(raw) : latest;
+    if (!prior || String(draw.issue) !== String(batch.targetIssue) || integrity.drawKey(draw) !== integrity.drawKey(prior)) {
+      throw new Error('待结算期号与历史开奖不一致');
     }
-    if (!draw || String(draw.issue) !== String(batch.targetIssue)) continue;
-    if (settleBatch(batch, draw)) changed = true;
+    integrity.assertPicks(batch, batch.auto ? 5 : undefined);
+    settleBatch(batch, draw);
+    changed = true;
   }
-  if (changed) await savePredictions();
   return changed;
 }
 
-// 并发的 GET /api/predictions 只允许有一个自动生成流程，避免重复建批次/重复通知
-let autoGenerating = null;
-
-async function getPredictionState() {
-  await settlePendingBatches();
-  const store = await loadPredictions();
-
+async function getPredictionState(manual = null) {
+  const original = await loadPredictions();
   let latest = null;
+  let godDraws = [];
+  let history;
   try {
     latest = await getLatest();
-  } catch {
+    history = await getHistory(1, integrity.MAX_HISTORY);
+  } catch (error) {
+    if (process.env.REQUIRE_LIVE === '1' || manual) throw error;
     latest = null;
   }
-
-  const nextIssue = latest ? computeNextIssue(latest.issue, latest.next?.drawAt) : null;
-  const analysis = buildWinAnalysis(store.batches);
-
-  // 复用构建期已经取回的分页，避免再次串行请求 12 页。
-  let godDraws = [];
-  if (latest) {
-    const history = await getHistory(1, 600);
-    godDraws = history.draws;
-    if (String(godDraws[0]?.issue) !== String(latest.issue) ||
-        integrity.drawKey(godDraws[0]) !== integrity.drawKey(latest)) {
-      throw new Error('预测历史与最新开奖不匹配');
-    }
+  if (history?.stale) {
+    if (manual) throw new Error('历史数据已过期，暂不可写入');
+    latest = null;
   }
+  const nextIssue = latest ? computeNextIssue(latest.issue, latest.next?.drawAt) : null;
+  const store = structuredClone(original);
+  let changed = false;
+  if (latest) {
+    godDraws = history.draws;
+    integrity.assertHistory(godDraws, latest, history.total);
+    const previous = await readOfflineBundle();
+    integrity.assertProgress(previous, { latestIssue: latest.issue });
+    const recovered = integrity.recoverBatches(store.batches, previous);
+    changed = JSON.stringify(recovered) !== JSON.stringify(store.batches);
+    store.batches = recovered;
+    if (store.batches.some(b => Number(b.baseIssue) > Number(latest.issue) ||
+        (b.status === 'settled' && Number(b.targetIssue) > Number(latest.issue)))) {
+      throw new Error('开奖期号落后于预测存档');
+    }
+    if (await settlePendingBatches(store, latest, godDraws)) changed = true;
+  }
+  const analysis = buildWinAnalysis(store.batches);
   let mathPrediction = null;
   try {
     if (godDraws.length >= 40) {
@@ -723,32 +573,27 @@ async function getPredictionState() {
   // 开奖结算后下一期没有待开奖批次时，自动生成一批：
   // 生成依据是已结算批次的中奖分析，而不是用户手动勾选策略。
   let autoError = null;
-  if (latest && nextIssue && needsAutoBatch(store.batches, nextIssue)) {
-    if (!autoGenerating) {
-      autoGenerating = (async () => {
-        const draws = godDraws.length ? godDraws.slice(0, 100) : (await getHistory(1, 100)).draws;
-        if (!draws?.length) throw new Error('缺少开奖历史');
-        const generated = generatePredictionBatch({
-          draws,
-          analysis,
-          baseIssue: latest.issue,
-          targetIssue: nextIssue,
-          targetDrawAt: latest.next?.drawAt || null,
-          godDraws,
-        });
-        const batch = await createPredictionBatch({ ...generated, auto: true });
-        notifyPredictionBatch(batch);
-      })()
-        .catch((error) => {
-          autoError = error.message;
-          console.error('[predictions] 自动生成失败:', error.message);
-        })
-        .finally(() => {
-          autoGenerating = null;
-        });
+  let created;
+  if (manual) {
+    if (String(manual.baseIssue) !== String(latest.issue) || String(manual.targetIssue) !== nextIssue ||
+        !needsAutoBatch(store.batches, nextIssue)) {
+      throw Object.assign(new Error('期号无效或已存档，禁止覆盖原始预测'), { statusCode: 409 });
     }
-    await autoGenerating;
+    created = createPredictionBatch(store, { ...manual, auto: false, targetDrawAt: latest.next.drawAt });
+  } else if (latest && nextIssue && needsAutoBatch(store.batches, nextIssue)) {
+    try {
+      const generated = generatePredictionBatch({
+        draws: godDraws.slice(0, 100), analysis, baseIssue: latest.issue, targetIssue: nextIssue,
+        targetDrawAt: latest.next.drawAt, godDraws,
+      });
+      created = createPredictionBatch(store, { ...generated, auto: true });
+    } catch (error) {
+      autoError = error.message;
+      console.error('[predictions] 自动生成失败:', error.message);
+    }
   }
+  if (created || changed) await savePredictions(store);
+  if (created) notifyPredictionBatch(created);
 
   const active = store.batches.find(
     (batch) => batch.status === 'pending' && String(batch.targetIssue) === String(nextIssue),
@@ -764,6 +609,7 @@ async function getPredictionState() {
     latestIssue: latest?.issue || null,
     nextIssue,
     nextDrawAt: latest?.next?.drawAt || null,
+    ...(manual ? { created } : {}),
     activeBatch: active || null,
     batches: store.batches,
     analysis,
@@ -772,8 +618,7 @@ async function getPredictionState() {
   };
 }
 
-async function createPredictionBatch(body) {
-  const store = await loadPredictions();
+function createPredictionBatch(store, body) {
 
   const baseIssue = String(body?.baseIssue ?? '').trim();
   const targetIssue = String(body?.targetIssue ?? '').trim();
@@ -832,19 +677,9 @@ async function createPredictionBatch(body) {
     draw: null,
   };
 
-  // 同一期只保留一份：重复生成视为覆盖（换一批已移除，正常不会走到这里）
-  const existingIndex = store.batches.findIndex(
-    (item) => item.status === 'pending' && String(item.targetIssue) === String(targetIssue),
-  );
-  if (existingIndex >= 0) {
-    // 保留新 id：覆盖生成是新的一批号码，通知去重键（batch.id）必须随之变化，
-    // 否则用户收不到重新生成后的预测。
-    store.batches.splice(existingIndex, 1);
-  }
   store.batches.unshift(batch);
   if (store.batches.length > MAX_BATCHES) store.batches.length = MAX_BATCHES;
 
-  await savePredictions();
   return batch;
 }
 
@@ -1005,13 +840,10 @@ async function route(req, res) {
       const isLocal = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote);
       if (!isLocal) return json(res, 403, { success: false, error: '预测写入仅允许本机访问' });
       const body = await readJsonBody(req);
-      const batch = await createPredictionBatch({ ...body, auto: false });
-      notifyPredictionBatch(batch);
-      const state = await getPredictionState();
-      return json(res, 200, { ...state, created: batch });
+      return json(res, 200, await withPredictionLock(() => getPredictionState(body)));
     }
     if (req.method === 'GET' || req.method === 'HEAD') {
-      return json(res, 200, await getPredictionState());
+      return json(res, 200, await withPredictionLock(() => getPredictionState()));
     }
     return json(res, 405, { success: false, error: '仅支持 GET / POST 请求' });
   }
@@ -1095,7 +927,7 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`大乐透数据中心已启动: http://${HOST}:${PORT}`);
+  console.log(`大乐透数据中心已启动: http://${HOST}:${server.address().port}`);
   console.log(`数据源: ${SOURCE_NAME} (${UPSTREAM})`);
 });
 

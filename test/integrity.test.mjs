@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import integrity from '../scripts/integrity.cjs';
 import { analyzeMath, buildMathPrediction, mathPickForIssue } from '../scripts/math-engine.mjs';
-import { simulate } from '../scripts/rolling.mjs';
+import { simulate, simulationReport } from '../scripts/rolling.mjs';
+
+import { testHistory } from './fixtures.mjs';
 
 const snapshot = JSON.parse(readFileSync(new URL('../data/offline.json', import.meta.url)));
-const { draws } = snapshot;
+const draws = testHistory(snapshot.draws, 600);
 
 test('无效开奖、缺失预测、重复组合和未完成结算不得发布', () => {
   integrity.assertSnapshot(snapshot);
@@ -16,6 +18,19 @@ test('无效开奖、缺失预测、重复组合和未完成结算不得发布',
     b => { b.draws[0].groups[0].balls[0] = '36'; },
     b => { b.prediction.autoError = '失败'; },
     b => { b.prediction.activeBatch = null; },
+    b => { b.draws = b.draws.slice(0, 1); },
+    b => { b.analysis = {}; },
+    b => { b.analysis[50].stats.frontFreq[0].count++; },
+    b => { b.analysis[30].draws[4].issue = b.latestIssue; },
+    b => { b.prediction.activeBatch.targetDrawAt = b.prediction.batches[0].targetDrawAt = b.generatedAt; },
+    b => { b.prediction.batches.splice(1, 1); },
+    b => { b.prediction.batches[1].results[0].tier = '伪造奖级'; },
+    b => { b.prediction.batches[1].results[0].frontHits++; },
+    b => { b.prediction.batches[2].results[0].prizeAmount = 999999; },
+    b => { b.prediction.batches[1].winCount++; },
+    b => { b.prediction.analysis = null; },
+    b => { b.prediction.analysis.methods[0].wins++; },
+    b => { b.prediction.batches[2].bestTier = '未知'; },
     b => { b.prediction.activeBatch.targetIssue = '00000'; },
     b => { b.prediction.activeBatch.results.pop(); },
     b => { b.prediction.activeBatch.results[1] = b.prediction.activeBatch.results[0]; },
@@ -46,4 +61,32 @@ test('模型详情与精算组采样一致，滚动模拟只统计目标期', ()
   assert.equal(result.alpha, 0.005);
   assert.ok(result.strategies.every(r => r.picks === 1));
   assert.equal(result.strategies[0].frontHits, pick.front.filter(n => draws[0].groups[0].balls.map(Number).includes(n)).length);
+});
+
+test('开奖发布与完整回测使用各自的最低历史期数', () => {
+  for (const length of [200, 350, 439]) {
+    const history = draws.slice(0, length);
+    integrity.assertSnapshot({ ...snapshot, draws: history });
+    const report = simulationReport(history);
+    assert.equal(report.available, false);
+    assert.equal(report.required, 440);
+    assert.equal(report.availableDraws, length);
+    assert.equal(report.last, snapshot.latestIssue);
+    assert.equal(report.rounds, 0);
+    assert.throws(() => simulate(history), /至少预留/);
+  }
+  assert.throws(() => integrity.assertHistory(draws.slice(0, 199), draws[0]));
+  assert.throws(() => integrity.assertHistory(draws.slice(0, 350), draws[0], 600));
+});
+
+test('恢复时保留已发布批次，原始记录丢失或冲突则停止', () => {
+  const { batches } = snapshot.prediction;
+  assert.deepEqual(integrity.recoverBatches([], snapshot), batches);
+  const changed = structuredClone(batches);
+  changed[0].results.reverse();
+  assert.throws(() => integrity.recoverBatches(changed, snapshot), /冲突/);
+  assert.throws(() => integrity.recoverBatches(batches.slice(1), { ...snapshot, prediction: null }), /禁止重新生成/);
+  const ahead = structuredClone(batches);
+  ahead[0].status = 'settled';
+  assert.equal(integrity.recoverBatches(ahead, snapshot)[0].status, 'settled');
 });

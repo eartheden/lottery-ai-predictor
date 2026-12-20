@@ -4,8 +4,8 @@ import integrity from './integrity.cjs';
 import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 
 // 每轮固定 150 期训练 + 50 期校准。始终排除目标期及之后的开奖。
-export function simulate(draws, rounds = 240) {
-  if (!Number.isInteger(rounds) || rounds < 1 || rounds > draws.length - 200) {
+export function simulate(draws, rounds = integrity.SIMULATION_ROUNDS) {
+  if (!Number.isInteger(rounds) || rounds < 1 || rounds > draws.length - integrity.MIN_HISTORY) {
     throw new Error('请输入有效期数，至少预留 200 期训练数据');
   }
 
@@ -14,7 +14,7 @@ export function simulate(draws, rounds = 240) {
   for (let i = rounds - 1; i >= 0; i -= 1) {
     const target = draws[i];
     integrity.drawKey(target);
-    const history = draws.slice(i + 1, i + 201);
+    const history = draws.slice(i + 1, i + 1 + integrity.MIN_HISTORY);
     const { results } = generatePredictionBatch({
       draws: history.slice(0, 100),
       godDraws: history,
@@ -43,4 +43,18 @@ export function simulate(draws, rounds = 240) {
     alpha: 0.05 / (strategies.length * 2), strategies };
 }
 
-if (!isMainThread && workerData?.rolling) parentPort.postMessage(simulate(workerData.rolling));
+// 静态站和本地服务使用同一降级策略。命令行回测仍严格拒绝无效轮数。
+export function simulationReport(draws) {
+  const required = integrity.SIMULATION_REQUIRED;
+  const unavailable = { available: false, version: SEED_VERSION, last: draws[0]?.issue,
+    rounds: 0, strategies: [], required, availableDraws: draws.length };
+  if (draws.length < required) return { ...unavailable, reason: 'insufficient_history' };
+  try {
+    return { available: true, ...simulate(draws) };
+  } catch (error) {
+    console.error('滚动模拟失败:', error.message);
+    return { ...unavailable, reason: 'simulation_failed' };
+  }
+}
+
+if (!isMainThread && workerData?.rolling) parentPort.postMessage(simulationReport(workerData.rolling));

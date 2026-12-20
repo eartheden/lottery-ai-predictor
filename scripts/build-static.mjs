@@ -36,9 +36,9 @@ function pickFreePort() {
   });
 }
 
-const HISTORY_PAGES = 12; // 12 × 50 期 ≈ 近 4 年，足够历史页与期号查询
 const PAGE_SIZE = 50; // 上游单页上限就是 50，传更大也只回 50
-const ANALYSIS_LIMITS = [20, 30, 50, 100];
+const HISTORY_PAGES = integrity.MAX_HISTORY / PAGE_SIZE;
+const { ANALYSIS_LIMITS } = integrity;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -103,11 +103,11 @@ async function collect() {
   const firstData = await getJson(`/api/history?page=1&pageSize=${PAGE_SIZE}`);
   const firstList = Array.isArray(firstData.draws) ? firstData.draws : [];
   const totalDraws = Number(firstData.total);
-  let pageCount = HISTORY_PAGES;
-  if (Number.isFinite(totalDraws) && totalDraws > 0) {
-    pageCount = Math.min(HISTORY_PAGES, Math.ceil(totalDraws / PAGE_SIZE));
+  if (!Number.isInteger(totalDraws) || totalDraws < integrity.MIN_HISTORY) {
+    throw new Error('上游历史期数无效或不足 ' + integrity.MIN_HISTORY + ' 期');
   }
-  if (firstList.length < PAGE_SIZE) pageCount = 1;
+  const pageCount = Math.min(HISTORY_PAGES, Math.ceil(totalDraws / PAGE_SIZE));
+  if (firstList.length !== PAGE_SIZE) throw new Error('历史首页不完整');
   const restPages = Array.from({ length: Math.max(0, pageCount - 1) }, (_, i) => i + 2);
   const rest = await mapLimit(restPages, 4, async (page) => {
     const data = await getJson(`/api/history?page=${page}&pageSize=${PAGE_SIZE}`);
@@ -133,18 +133,8 @@ async function collect() {
     }
   }
   const draws = dropDup(pageLists.flat());
-  if (Number.isFinite(totalDraws) && totalDraws > 0) {
-    const expectedDraws = Math.min(totalDraws, HISTORY_PAGES * PAGE_SIZE);
-    if (draws.length !== expectedDraws) {
-      throw new Error(`历史分页数量不完整：期望 ${expectedDraws} 期，实际 ${draws.length} 期`);
-    }
-  }
+  integrity.assertHistory(draws, overview.game, totalDraws);
   console.log(`  ${pageCount} 页并发拉取完成，共 ${draws.length} 期`);
-  if (String(draws[0]?.issue) !== String(overview.game.issue) ||
-      draws.some((draw, i) => i && Number(draw.issue) >= Number(draws[i - 1].issue))) {
-    throw new Error('历史分页与开奖期号不一致，保留原快照');
-  }
-
   lap('history');
   console.log('· 拉取走势分析');
   const analysis = {};
@@ -229,8 +219,9 @@ async function main() {
   await fs.writeFile(path.join(OUT_DIR, 'data', 'offline.json'), JSON.stringify(bundle), 'utf8');
   // 只在网站发布时计算，云端抓取和邮件不等待滚动模拟。
   if (useSnapshotOnly || process.env.REQUIRE_LIVE !== '1') {
-    const { simulate } = await import('./rolling.mjs');
-    const report = simulate(bundle.draws);
+    const { simulationReport } = await import('./rolling.mjs');
+    const report = simulationReport(bundle.draws);
+    if (!report.available) console.warn('滚动模拟暂不可用', report.reason, report.availableDraws);
     await fs.writeFile(path.join(OUT_DIR, 'simulation.json'), JSON.stringify(report));
   }
   await fs.writeFile(path.join(OUT_DIR, '.nojekyll'), '', 'utf8');

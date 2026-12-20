@@ -1274,6 +1274,13 @@
       const report = await res.json();
       if (simulationIssue !== issue) return;
       if (String(report.last) !== String(issue)) throw new Error();
+      if (report.available === false) {
+        simulationIssue = null;
+        range.textContent = report.reason === 'insufficient_history'
+          ? `历史数据不足，当前 ${report.availableDraws} 期，完整回测需要 ${report.required} 期`
+          : '本期回测暂不可用，请稍后刷新';
+        return;
+      }
       const rows = report.strategies.map(row => {
         const zones = [row.front, row.back];
         const result = zones.map((zone, i) => zone.pValue < report.alpha

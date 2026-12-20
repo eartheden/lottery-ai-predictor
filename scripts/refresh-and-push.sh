@@ -62,13 +62,13 @@ push_main() {
 
 if [ "$SKIP_FETCH" = "0" ]; then
   echo "== 提交快照"
-  git add data/offline.json
-  # 只判断 / 只提交 offline.json：不能把用户暂存区里的其它改动顺手推上远端
-  if git diff --cached --quiet -- data/offline.json; then
+  git add data/offline.json data/predictions.json
+  # 快照与预测存档同步提交，保留其它暂存内容。
+  if git diff --cached --quiet -- data/offline.json data/predictions.json; then
     echo "开奖数据没有变化，跳过提交"
   else
     git -c user.name="eartheden" -c user.email="eartheden@users.noreply.github.com" \
-      commit -q -m "data: 刷新开奖快照 $(date +%F)" -- data/offline.json
+      commit -q -m "data: 刷新开奖快照 $(date +%F)" -- data/offline.json data/predictions.json
     echo "== 推送"
     push_main
   fi

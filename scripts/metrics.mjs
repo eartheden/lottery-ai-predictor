@@ -9,26 +9,14 @@
  * 否则「最近几期命中偏高」全是样本噪声，不可当作规律。
  */
 
+import drawStats from './draw-stats.cjs';
+
 export const DLT = {
   front: { range: 35, drawn: 5, picked: 5 },
   back: { range: 12, drawn: 2, picked: 2 },
 };
 
-export const DLT_TIERS = {
-  '5+2': '一等奖',
-  '5+1': '二等奖',
-  '5+0': '三等奖',
-  '4+2': '三等奖',
-  '4+1': '四等奖',
-  '4+0': '五等奖',
-  '3+2': '五等奖',
-  '3+1': '六等奖',
-  '2+2': '六等奖',
-  '3+0': '七等奖',
-  '2+1': '七等奖',
-  '1+2': '七等奖',
-  '0+2': '七等奖',
-};
+export const { DLT_TIERS } = drawStats;
 
 /** 超几何分布的一阶矩（均值）与二阶中心矩（方差） */
 export function hypergeomMoments(N, K, n) {

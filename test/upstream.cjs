@@ -17,5 +17,8 @@ global.fetch = async (url, init) => {
   if (u.hostname !== 'webapi.sporttery.cn') throw new Error('未模拟的网络请求');
   const size = Number(u.searchParams.get('pageSize'));
   const start = (Number(u.searchParams.get('pageNo')) - 1) * size;
-  return Response.json({success:true, value:{list:rows.slice(start, start + size), total:rows.length, pages:Math.ceil(rows.length / size)}});
+  const list = rows.slice(start, start + size);
+  if (size === 1 && source.overrideLatest) list[0] = { ...list[0], lotteryDrawResult: source.overrideLatest };
+  const total = source.overrideTotal ?? rows.length;
+  return Response.json({success:true, value:{list, total, pages:Math.ceil(total / size)}});
 };
