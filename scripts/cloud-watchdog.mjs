@@ -35,7 +35,12 @@ export function evaluateWatchdog({ lastRun, snapshot, archive, now = new Date(),
   if (!lastRun) reasons.push('缺少 cloud-last-run.json');
   if (!freshOk) reasons.push(`lastSuccessAt 不在 ${maxAgeHours} 小时有效期内（${lastSuccessAt || '无'}）`);
   if (overdue) reasons.push(`已过 nextDrawAt 1 小时但快照仍停留在 ${snapshot?.latestIssue || '未知'} 期`);
-  if (lastRun?.status !== 'ok') reasons.push('最近刷新未成功：' + (lastRun?.status || '未知'));
+  // 当日已成功推送后的备份窗口偶发失败（afterSuccess）不影响本期交付：
+  // lastSuccessAt 新鲜 + issue 与快照一致 + 快照未过期 已足以保证交付完成。
+  const benignAfterSuccess = lastRun?.status === 'error' && lastRun?.afterSuccess === true;
+  if (lastRun?.status !== 'ok' && !benignAfterSuccess) {
+    reasons.push('最近刷新未成功：' + (lastRun?.status || '未知'));
+  }
   if (!Number.isFinite(nextDrawMs)) reasons.push('快照缺少有效的下期开奖时间');
   if (!snapshot?.latestIssue || String(lastRun?.issue) !== String(snapshot.latestIssue)) reasons.push('心跳和快照期号不一致');
   try {

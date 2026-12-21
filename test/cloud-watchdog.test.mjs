@@ -47,6 +47,14 @@ test('即使刚有成功心跳也拒绝空快照、期号错位、失败状态�
   }
 });
 
+test('看门狗：当日已成功后的备份窗口失败（afterSuccess）不误报，普通失败仍告警', () => {
+  const lastRun = { ...freshSuccess, lastSuccessAt: clock.toISOString() };
+  const benign = { ...lastRun, status: 'error', afterSuccess: true, error: 'backup window slow' };
+  assert.equal(evaluateWatchdog({ lastRun: benign, snapshot: futureDraw, now: clock }).ok, true);
+  const bad = { ...lastRun, status: 'error', afterSuccess: false };
+  assert.equal(evaluateWatchdog({ lastRun: bad, snapshot: futureDraw, now: clock }).ok, false);
+});
+
 test('即使心跳正常，丢失存档、损坏走势或缺少当期结算也要告警', () => {
   const lastRun = { ...freshSuccess, lastSuccessAt: clock.toISOString() };
   const archive = { batches: futureDraw.prediction.batches };
