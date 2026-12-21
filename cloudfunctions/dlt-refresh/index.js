@@ -148,32 +148,40 @@ async function githubFetch(pathname, options = {}) {
   let text = '';
   try {
     text = await response.text();
+  } catch (error) {
+    // 200 响应体读取中途超时/截断：必须当作可重试的网络错误抛出。
+    // 以前这里吞掉异常返回 data=null，会被上层误判成“200 但文件为空”，
+    // 导致 22:35 直接抛“线上快照读取失败”而不重试。
+    throw new Error(`读取 GitHub 响应体失败（${options.timeoutMs || 30_000}ms 超时/中断）：${error.message}`);
+  }
+  try {
     data = text ? JSON.parse(text) : null;
   } catch {
-    data = null;
+    throw new Error('GitHub 响应体不是完整 JSON（可能被截断）');
   }
   return { status: response.status, data, text, headers: response.headers };
 }
 
 /** GET/PUT 单次调用重试：网络错误、429、5xx（409/422 交由 githubPut 重读 sha 处理） */
 async function githubApi(pathname, options = {}) {
+  const maxAttempts = options.maxAttempts || 4;
   let lastError = null;
-  for (let attempt = 1; attempt <= 4; attempt += 1) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     let response;
     try {
       response = await githubFetch(pathname, options);
     } catch (error) {
       lastError = error;
-      log(`GitHub 网络异常（第 ${attempt}/4 次）：${error.message}`);
-      if (attempt < 4) await sleep(400 * attempt);
+      log(`GitHub 网络异常（第 ${attempt}/${maxAttempts} 次）：${error.message}`);
+      if (attempt < maxAttempts) await sleep(400 * attempt);
       continue;
     }
     if (RETRYABLE_GITHUB.has(response.status)) {
       lastError = new Error(`GitHub API ${response.status}：${response.data?.message || '临时错误'}`);
       const retryAfter = Number(response.headers?.get?.('retry-after'));
       const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 700 * attempt;
-      log(`GitHub API ${response.status}，${wait}ms 后重试（第 ${attempt}/4 次）`);
-      if (attempt < 4) await sleep(wait);
+      log(`GitHub API ${response.status}，${wait}ms 后重试（第 ${attempt}/${maxAttempts} 次）`);
+      if (attempt < maxAttempts) await sleep(wait);
       continue;
     }
     if (response.status !== 404 && (response.status < 200 || response.status >= 300)) {
@@ -194,7 +202,10 @@ async function githubPut(pathname, text, message, guard) {
   for (let attempt = 1; attempt <= 4; attempt += 1) {
     let sha, current;
     try {
-      current = await githubApi(`${pathname}?ref=${BRANCH}&t=${Date.now()}`);
+      current = await githubApi(`${pathname}?ref=${BRANCH}&t=${Date.now()}`, {
+        timeoutMs: text.length > 100_000 ? 70_000 : 30_000,
+        maxAttempts: text.length > 100_000 ? 2 : 4,
+      });
       if (current.status === 200) {
         // 上一次 PUT 可能已成功但响应丢失：内容已一致就不重复提交
         try {
@@ -223,6 +234,7 @@ async function githubPut(pathname, text, message, guard) {
           branch: BRANCH,
           ...(sha ? { sha } : {}),
         },
+        timeoutMs: text.length > 100_000 ? 60_000 : 30_000,
       });
     } catch (error) {
       lastError = error;
@@ -274,7 +286,12 @@ const SNAPSHOT_META_PATH = 'data/cloud-snapshot-meta.json';
 
 // 摘要仅供排查，判重和恢复必须读取实际发布的快照。
 async function loadPreviousSnapshot() {
-  const current = await githubApi(`data/offline.json?ref=${BRANCH}&t=${Date.now()}`, { timeoutMs: 45_000 });
+  // 535KB 快照在 CloudBase→GitHub 读偶发 >45s；给 70s 宽限，最多 2 次尝试
+  // （2×70s 上限仍远小于函数 300s 预算，给构建/发信留足余量）
+  const current = await githubApi(`data/offline.json?ref=${BRANCH}&t=${Date.now()}`, {
+    timeoutMs: 70_000,
+    maxAttempts: 2,
+  });
   if (current.status === 404) return { previous: null, valid: false };
   const text = decodeGithubFile(current);
   if (!text) throw new Error('线上快照读取失败');
