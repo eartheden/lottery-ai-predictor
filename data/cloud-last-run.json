@@ -1,9 +1,21 @@
 {
-  "lastRunAt": "2026-12-21T14:35:42.377Z",
-  "lastSuccessAt": "2026-12-19T17:39:38.059Z",
-  "status": "error",
-  "error": "线上快照读取失败",
-  "issue": "26145",
-  "alerted": true,
+  "lastRunAt": "2026-12-21T14:42:04.760Z",
+  "lastSuccessAt": "2026-12-21T14:42:04.760Z",
+  "status": "ok",
+  "issue": "26146",
+  "draws": 600,
+  "pushed": true,
+  "emails": {
+    "result": {
+      "sent": true,
+      "queued": true,
+      "confirmation": true
+    },
+    "prediction": {
+      "sent": true,
+      "queued": true,
+      "confirmation": true
+    }
+  },
   "source": "cloudbase-dlt-refresh"
 }
