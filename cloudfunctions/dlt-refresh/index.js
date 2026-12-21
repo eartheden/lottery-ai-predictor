@@ -636,8 +636,11 @@ async function writeFailureRecord(error) {
       }
     }
     const today = beijingDay(Date.now());
-    if (prior?.status === 'error' && prior?.lastRunAt && beijingDay(prior.lastRunAt) === today) {
-      shouldAlert = false; // 当天此前已经出现过失败
+    // 当天已经成功推送过（lastSuccessAt 是今天）：备份窗口偶发失败属于冗余重试失败，
+    // 用户已收到本期邮件，不能再发「推送失败」误报告警（否则 22:50/23:10 慢一次就误报）。
+    const succeededToday = !!prior?.lastSuccessAt && beijingDay(prior.lastSuccessAt) === today;
+    if ((prior?.status === 'error' && prior?.lastRunAt && beijingDay(prior.lastRunAt) === today) || succeededToday) {
+      shouldAlert = false;
     }
     const content = JSON.stringify(
       {
@@ -645,7 +648,8 @@ async function writeFailureRecord(error) {
         lastSuccessAt: prior?.lastSuccessAt || null,
         status: 'error',
         error: String(error?.message || error).slice(0, 600),
-        issue: prior?.issue || null,
+        issue: prior?.lastRunAt && beijingDay(prior.lastRunAt) === today ? prior.issue || null : prior?.issue || null,
+        afterSuccess: succeededToday,
         alerted: shouldAlert,
         source: 'cloudbase-dlt-refresh',
       },
@@ -804,3 +808,6 @@ exports.main = async (event = {}) => {
     if (work) await cleanup(work);
   }
 };
+
+// 供单元测试注入 mocked fetch 校验重试/超时边界（不影响线上入口）
+exports.__test = { githubFetch, githubApi };
