@@ -1,10 +1,10 @@
 {
-  "lastRunAt": "2026-12-26T14:50:56.367Z",
-  "lastSuccessAt": "2026-12-26T14:37:13.078Z",
-  "status": "error",
-  "error": "读取 GitHub 响应体失败（70000ms 超时/中断）：terminated",
+  "lastRunAt": "2026-12-26T15:11:07.829Z",
+  "lastSuccessAt": "2026-12-26T15:11:07.829Z",
+  "status": "ok",
   "issue": "26148",
-  "afterSuccess": true,
-  "alerted": false,
+  "draws": 600,
+  "pushed": false,
+  "emails": {},
   "source": "cloudbase-dlt-refresh"
 }
