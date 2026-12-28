@@ -1,10 +1,21 @@
 {
-  "lastRunAt": "2026-12-26T15:11:07.829Z",
-  "lastSuccessAt": "2026-12-26T15:11:07.829Z",
+  "lastRunAt": "2026-12-28T14:36:52.123Z",
+  "lastSuccessAt": "2026-12-28T14:36:52.123Z",
   "status": "ok",
-  "issue": "26148",
+  "issue": "26149",
   "draws": 600,
-  "pushed": false,
-  "emails": {},
+  "pushed": true,
+  "emails": {
+    "result": {
+      "sent": true,
+      "queued": true,
+      "confirmation": true
+    },
+    "prediction": {
+      "sent": true,
+      "queued": true,
+      "confirmation": true
+    }
+  },
   "source": "cloudbase-dlt-refresh"
 }
