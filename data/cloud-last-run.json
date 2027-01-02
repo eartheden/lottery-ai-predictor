@@ -1,8 +1,8 @@
 {
-  "lastRunAt": "2026-12-30T14:37:15.035Z",
-  "lastSuccessAt": "2026-12-30T14:37:15.035Z",
+  "lastRunAt": "2027-01-02T14:37:11.463Z",
+  "lastSuccessAt": "2027-01-02T14:37:11.463Z",
   "status": "ok",
-  "issue": "26150",
+  "issue": "27001",
   "draws": 600,
   "pushed": true,
   "emails": {
